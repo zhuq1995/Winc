@@ -1,0 +1,5 @@
+{"file":"crates/winc-app/src/app/lifecycle/startup.rs","reason":"目标把暂存区默认值放在启动入口，F10 需在此处落地"}
+{"file":"crates/winc-app/src/app/settings/switches.rs","reason":"F10 设置开关的读取与写入分支"}
+{"file":"crates/winc-app/src/app/git/commit/staging.rs","reason":"目标重做暂存视图与暂存写入，F09/F10/F11/F12 的交汇点"}
+{"file":".trellis/tasks/11-27-sync-upstream-01970/fork-preservation.md","reason":"F01–F21 的逐项契约与检查口径"}
+{"file":".trellis/spec/backend/git-staging.md","reason":"暂存与提交的跨层契约（索引、队列、路径校验）"}

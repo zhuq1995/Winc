@@ -251,3 +251,32 @@ cargo test -p winc-app --lib closing_the_shared_window_
 - 真实关闭与重启：用独立 portable `data` 目录隔离用户状态与单实例通道，开启两个项目，每个项目两个文件标签和终端，选择非首个标签。关闭实际编辑窗口后检查本实例的 `winc.exe`、`winc-pty.exe` 全部退出；无参数重启，核对两个项目、标签顺序、活动标签和当前项目。连续执行两轮。
 - 消息目标：自动化向可见的编辑窗口发送 `WM_CLOSE`，以进程 ID、窗口类 `Window Class` 和非空标题确认目标；`Winit Thread Event Target` 属于消息辅助窗口。主窗口句柄在启动完成后重新获取。
 - 包产物：按 F20 核对 NSIS、portable 内的主程序与本轮 release 构建哈希一致。
+
+## 不合并的上游功能登记
+
+排除白名单。调查阶段逐项比对；实施中新增的排除项在同一次合并里补入。只增不删，功能后来合入时保留原条目并注明版本。
+
+| 序号 | 上游功能与路径 | 处理 | 原因 | 版本 |
+| --- | --- | --- | --- | --- |
+| E01 | `.github/workflows/ci.yml`（上游重新加入） | 结果树保持删除 | 构建检查在本地执行，CI 与 fork 的分支纪律冲突 | v0.1.970 |
+| E02 | 一窗口一 `App` 的窗口与项目结构（`crates/winc-app/src/winc.rs` 的 `Slot`、`app/lifecycle/window.rs`） | 保留 fork 单窗口多项目实现 | 自有功能 F01–F04、F06–F08、F21 建立在该结构上；上游未实现同等的窗口内多项目 | v0.1.970 |
+| E03 | Linux arm64 与 glibc 2.28 打包（上游 `6ca408aa`） | fork 只构建 Windows，`release/linux` 已与上游分叉 | 需要 Linux 产物时按上游当前脚本重写，不逐 hunk 合并 | v0.1.970 |
+| E04 | Scoop／winget 安装与 MSI 签名（上游 `e12dd4aa`） | fork 通过本地未签名 NSIS 与 portable zip 发布（F20），不发布这些渠道 | 需要对应渠道时单独接入 | v0.1.970 |
+| E05 | Liquid、Nunjucks 高亮（上游 `89862e7e`） | 依赖上游拆分后的 `crates/winc-app/src/shell_integration/registry.rs`，fork 尚未拆模块 | 先拆 `shell_integration`，再移植 | v0.1.970 |
+
+## 已移植的上游提交
+
+`feat/upstream-01970-port`（自 `f8d350b` 起）已包含下表提交的等价实现。后续合并不再把它们当作缺失项；再移植时先核对这些文件里的实现。
+
+| 上游提交 | 内容 | 落地提交 | fork 侧适配 |
+| --- | --- | --- | --- |
+| `b1d61512` | `latexmkrc` 识别为 Perl | `afd7bab2` | 无 |
+| `d7fd618c` | 日志文件高亮 | `053196e2` | 无 |
+| `0890fa92` | Astro 语法与格式化 | `ea82ac59` | `LineState::is_quoted`、frontmatter 块注释编码与 `Start => 10` 一并补齐；`embedded_language`（`3ea8667d`）与 `Language::file_name`（`e295f77d`）未移植，相关断言省略 |
+| `6050c459` | Arch 系安装脚本 | `08f4f99e` | 无 |
+| `6f5811fc` | 终端自动加载项目 Python 环境 | `30948bc9` | 无 |
+| `00baa285` | 选区格式化支持无 range 参数的工具 | `2c19085a` | 无 |
+| `38febfeb` | 组合 emoji 按一个字形绘制 | `60d29165` | 无 |
+| `d7f6831c` | 设置中指定 Git 程序 | `eb5dec49` | 只新增 `Setting::GitPath`，保留 fork 的设置页行布局；`reaches` 门控与其用例未移植（依赖上游把测试 PATH 固定为本机环境的前提） |
+
+移植方式：`git diff <sha>^ <sha> -- <paths> | git apply --reject --whitespace=nowarn`，逐条处理 `.rej`；不使用 `git cherry-pick`，它在分叉基线上会带进上游其他提交的内容。

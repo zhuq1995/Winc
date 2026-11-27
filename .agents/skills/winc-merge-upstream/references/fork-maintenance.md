@@ -20,7 +20,8 @@
 - fork 自有功能优先放新文件、新模块；上游文件优先加调用点，保持改动小。禁止全仓格式化、批量改名或移动上游模块。
 - 上游高频文件为 `crates/winc-app/src/winc.rs`、`crates/winc-app/src/app.rs`、`crates/winc-app/src/app/lifecycle/`、`crates/winc-app/src/layout.rs`、`crates/winc-app/src/app/input/`、`crates/winc-app/src/view/workspace/`。提交说明列出触碰的上游函数。
 - 窗口、事件路由和项目状态变动前读取 `.trellis/spec/backend/window-projects.md`，按当前源码核对其中符号与覆盖范围。功能契约与当前缺口见 [功能清单](fork-features.md)。
-- 上游提供同等功能时复用上游实现并删除 fork 副本；默认值、菜单入口、失败处理与平台边界仍逐项验收。
+- 上游只有实现与自有功能**完全一致**时才复用上游实现并删除 fork 副本（现实例：真实 Git 索引提交）。核对项：行为、入口、默认值、失败处理、平台边界与测试。功能相近、部分覆盖或需要重新设计时保留 fork 实现，不得以「上游已有类似结构」为由删除。
+- 调查阶段先出报告、经用户确认后才实施合并；报告结构见 [合并报告模板](merge-report.md)。确认前只做只读操作。
 
 | 领域 | 当前取舍 |
 | --- | --- |
@@ -31,7 +32,7 @@
 | 窗口层 | WindowKey/Request/Slot 保留；App.pointer、App.window、App.frame、App.link 按当前结构承载项目交接 |
 | 格式化结果 | 保留文档 id 与 job 匹配以及保存审批 save_id，检查三条结果消费路径 |
 
-上游重写窗口生命周期时，Shell 交接需要重新推导；转为在 upstream tag 上维护补丁集或将功能提交上游，停止整仓合并。先把技术方案记录在任务设计中，实施范围遵守用户已作出的决定。
+上游重写窗口生命周期时，Shell 交接需要重新推导。此时整仓合并会要求先把自有窗口层迁移到新结构，属于独立设计任务：先在调查报告里写清工作量与风险，由用户选择「迁移窗口层」「按功能移植上游」或「停止整仓合并」。结果树中自有功能缺失时保持试验分支，不合成到 dev。
 
 ## 验收与提交
 
