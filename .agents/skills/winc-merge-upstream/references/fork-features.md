@@ -41,6 +41,13 @@
 
 ## 项目与窗口 F01–F08
 
+### 自有功能定位
+
+- F01–F04、F06–F08 与 F21 是 fork 自有功能：一个系统窗口承载多个项目、左侧项目列表、拖拽排序、项目关闭、提示与现场归属、原生命中句柄交接。
+- 上游从 0.1.970 起是一窗口一 `App`（登记为 [不合并的上游功能登记](#不合并的上游功能登记) 的 E02）。本组功能与上游窗口结构并存，合并不把上游结构当作替代实现。
+- 迁移到上游结构时只更换承载结构：各条的行为、入口、默认值与错误处理仍按本清单验收，缺一项即算回归。
+- 删除本组实现或改用上游窗口结构，先改本清单并记录版本。
+
 ### F01 单窗口与窗口交接
 
 - 契约：同一普通实例的项目共用一个系统窗口；每个项目保留文档、标签、编辑状态、终端连接与后台任务。
@@ -259,7 +266,7 @@ cargo test -p winc-app --lib closing_the_shared_window_
 | 序号 | 上游功能与路径 | 处理 | 原因 | 版本 |
 | --- | --- | --- | --- | --- |
 | E01 | `.github/workflows/ci.yml`（上游重新加入） | 结果树保持删除 | 构建检查在本地执行，CI 与 fork 的分支纪律冲突 | v0.1.970 |
-| E02 | 一窗口一 `App` 的窗口与项目结构（`crates/winc-app/src/winc.rs` 的 `Slot`、`app/lifecycle/window.rs`） | 保留 fork 单窗口多项目实现 | 自有功能 F01–F04、F06–F08、F21 建立在该结构上；上游未实现同等的窗口内多项目 | v0.1.970 |
+| E02 | 一窗口一 `App` 的窗口与项目结构（`crates/winc-app/src/winc.rs` 的 `Slot`、`app/lifecycle/window.rs`） | 保留 fork 单窗口多项目实现 | 自有功能 F01–F04、F06–F08、F21 建立在该结构上；上游未实现同等的窗口内多项目；迁移只更换承载结构，行为与验收按 F01–F04、F06–F08、F21 | v0.1.970 |
 | E03 | Linux arm64 与 glibc 2.28 打包（上游 `6ca408aa`） | fork 只构建 Windows，`release/linux` 已与上游分叉 | 需要 Linux 产物时按上游当前脚本重写，不逐 hunk 合并 | v0.1.970 |
 | E04 | Scoop／winget 安装与 MSI 签名（上游 `e12dd4aa`） | fork 通过本地未签名 NSIS 与 portable zip 发布（F20），不发布这些渠道 | 需要对应渠道时单独接入 | v0.1.970 |
 | E05 | Liquid、Nunjucks 高亮（上游 `89862e7e`） | 依赖上游拆分后的 `crates/winc-app/src/shell_integration/registry.rs`，fork 尚未拆模块 | 先拆 `shell_integration`，再移植 | v0.1.970 |
