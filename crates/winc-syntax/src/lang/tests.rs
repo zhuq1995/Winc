@@ -141,6 +141,9 @@ fn detects_common_languages_and_names() {
         ("config.ru", "Ruby"),
         ("init.lua", "Lua"),
         ("a.pl", "Perl"),
+        ("latexmkrc", "Perl"),
+        (".latexmkrc", "Perl"),
+        ("LatexMk", "Perl"),
         ("a.R", "R"),
         ("main.dart", "Dart"),
         ("build.zig", "Zig"),
@@ -159,6 +162,7 @@ fn detects_common_languages_and_names() {
         ("schema.graphql", "GraphQL"),
         ("flake.nix", "Nix"),
         ("App.svelte", "Svelte"),
+        ("src/pages/index.astro", "Astro"),
         ("Index.ets", "ArkTS"),
         ("Index.ETS", "ArkTS"),
         ("paper.tex", "LaTeX"),
@@ -173,6 +177,22 @@ fn detects_common_languages_and_names() {
     }
     // vim 的俄语教程 `tutor.ru` 不是 Ruby。
     assert_eq!(detect("tutor.ru").id, "text");
+}
+
+/// Astro 是 HTML 类的标记语言，文件开头另有 TypeScript frontmatter；与网页、脚本和样式表
+/// 互相查找用法。
+#[test]
+fn astro_is_html_with_frontmatter() {
+    let astro = detect("src/pages/index.astro");
+    assert_eq!((astro.id, astro.name), ("astro", "Astro"));
+    assert_eq!(astro.markup, Markup::Html);
+    assert!(astro.frontmatter);
+    assert!(astro.is_related(detect("a.ts")));
+    assert!(astro.is_related(detect("a.css")));
+    assert!(astro.is_related(detect("index.html")));
+    // 其他 HTML 类文件没有 frontmatter。
+    assert!(!detect("index.html").frontmatter);
+    assert!(!detect("App.vue").frontmatter);
 }
 
 #[test]
@@ -234,4 +254,20 @@ fn detects_wechat_mini_program_files() {
     assert!(wxml.is_related(wxs) && wxml.is_related(wxss));
     assert!(wxs.is_related(detect("a.js")) && wxss.is_related(detect("a.css")));
     assert!(!wxss.is_related(wxs));
+}
+
+#[test]
+fn log_files_are_detected_with_rotation_suffixes() {
+    for name in [
+        "server.log",
+        "SERVER.LOG",
+        "app.log.1",
+        "app.log.2026-11-16",
+    ] {
+        assert_eq!(detect(name).id, "log", "{name}");
+    }
+    for name in ["notes.1", "log", "catalog", "app.log.gz", "main.rs.1"] {
+        assert_ne!(detect(name).id, "log", "{name}");
+    }
+    assert_eq!(find("log").map(|l| l.name), Some("Log"));
 }

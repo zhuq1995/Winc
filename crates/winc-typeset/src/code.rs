@@ -26,7 +26,7 @@ impl Cx<'_, '_> {
         };
         let room = (width - pad * 2.0 - gutter).max(size);
         let language = winc_syntax::find(lang);
-        let mut state = winc_syntax::LineState::default();
+        let mut state = language.map_or(winc_syntax::LineState::Normal, |l| l.start_state());
         let bg_at = out.len();
         let mut top = y + pad;
         let mut first_baseline = None;
@@ -179,10 +179,12 @@ impl Cx<'_, '_> {
         let (mut top, mut pen) = (0.0, 0.0);
         let mut run = (String::new(), Vec::new(), 0, 0.0, None, None);
         let mut byte = 0;
+        // emoji 序列的宽度记在第一个字符上，其余字符为 0，不会在序列中间折行。
+        let widths = self
+            .frame
+            .advances_faux(FontKind::Mono, Faux::default(), size, &chars);
         for (i, &c) in chars.iter().enumerate() {
-            let w = self
-                .frame
-                .advance_faux(FontKind::Mono, Faux::default(), size, c);
+            let w = widths[i];
             if pen + w > row.room && pen > 0.0 {
                 flush(out, &mut run, top);
                 top += row.line_h;

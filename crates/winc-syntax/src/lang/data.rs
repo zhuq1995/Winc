@@ -424,6 +424,15 @@ pub(super) static SVELTE: Language = Language {
     ..HTML
 };
 
+/// Astro 组件的规则，其余字段沿用 HTML；文件开头的 `---` 之间是 TypeScript。
+pub(super) static ASTRO: Language = Language {
+    id: "astro",
+    name: "Astro",
+    extensions: &["astro"],
+    frontmatter: true,
+    ..HTML
+};
+
 /// 微信小程序的 WXML 的规则，其余字段沿用 HTML；`<wxs>` 中的 WXS 按脚本着色。
 pub(super) static WXML: Language = Language {
     id: "wxml",
@@ -722,6 +731,15 @@ pub(super) static DIFF: Language = Language {
     name: "Diff",
     extensions: &["diff", "patch"],
     diff_lines: true,
+    ..BASE
+};
+
+/// 日志文件：只为时间戳、级别、地址等可识别的写法着色，其余文字不着色。
+pub(super) static LOG: Language = Language {
+    id: "log",
+    name: "Log",
+    extensions: &["log"],
+    log_lines: true,
     ..BASE
 };
 

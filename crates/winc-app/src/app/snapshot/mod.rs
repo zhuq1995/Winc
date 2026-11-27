@@ -151,6 +151,19 @@ pub(super) fn paint(app: &mut App) {
     app.frame.renderer = Some(renderer);
 }
 
+/// 返回画面上逻辑坐标 `(x, y)` 处的像素。
+fn pixel(app: &App, (x, y): (f32, f32)) -> u32 {
+    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let (x, y) = ((x * SCALE) as usize, (y * SCALE) as usize);
+    image.pixels[y * image.width as usize + x]
+}
+
+/// 像素是否接近颜色 `c`（每个通道相差不超过 2，容许舍入）。
+fn near(px: u32, c: Color) -> bool {
+    let ch = |shift: u32, v: f32| ((px >> shift) & 0xff).abs_diff((v * 255.0).round() as u32);
+    ch(16, c.r) <= 2 && ch(8, c.g) <= 2 && ch(0, c.b) <= 2
+}
+
 /// 直接删除 `path`（文件或目录），不移入废纸篓，避免测试在用户的废纸篓中留下内容。
 fn delete_for_test(path: &Path) -> std::io::Result<()> {
     if path.is_dir() {

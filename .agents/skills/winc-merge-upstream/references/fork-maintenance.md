@@ -5,7 +5,7 @@
 - `origin` 是自有 fork，`upstream` 是 `DEEIX-AI/Winc`。常规更新取 `upstream/main`；仅按用户明确要求检查或合并开发线。main 已包含 dev 时使用 main。
 - `mirror` 只跟踪上游 main，是只读基线；`dev` 为集成线。私有开发在 `feat/*`，完成后 `git merge --no-ff` 回 dev，分支生命周期控制在一周内。
 - 禁止对 dev rebase、force push。修改前核对本地领先提交，推送范围按授权确定。
-- main 的常规合并在 dev 上进行；开发线先从 dev 建 `merge/upstream-dev` 试验分支，检查通过后 `--no-ff` 回 dev。用户已批准本轮采用试验分支时沿用该方案。
+- `main` 的常规更新默认按功能移植：从 dev 建 `feat/upstream-<版本>-port`，逐条取不触碰自有功能的提交，检查通过后 `--no-ff` 回 dev。开发线的 `merge/upstream-dev` 试验分支与整仓 `merge/upstream-*` 只在报告证明冲突文件不承载自有功能且用户批准时使用。
 - 合并前应用工作区干净，已有改动先按归属提交；冲突在 dev 或该轮试验分支上解决一次。
 
 ## 工具文件版本管理
@@ -20,7 +20,8 @@
 - fork 自有功能优先放新文件、新模块；上游文件优先加调用点，保持改动小。禁止全仓格式化、批量改名或移动上游模块。
 - 上游高频文件为 `crates/winc-app/src/winc.rs`、`crates/winc-app/src/app.rs`、`crates/winc-app/src/app/lifecycle/`、`crates/winc-app/src/layout.rs`、`crates/winc-app/src/app/input/`、`crates/winc-app/src/view/workspace/`。提交说明列出触碰的上游函数。
 - 窗口、事件路由和项目状态变动前读取 `.trellis/spec/backend/window-projects.md`，按当前源码核对其中符号与覆盖范围。功能契约与当前缺口见 [功能清单](fork-features.md)。
-- 上游提供同等功能时复用上游实现并删除 fork 副本；默认值、菜单入口、失败处理与平台边界仍逐项验收。
+- 上游只有实现与自有功能**完全一致**时才复用上游实现并删除 fork 副本（现实例：真实 Git 索引提交）。核对项：行为、入口、默认值、失败处理、平台边界与测试。功能相近、部分覆盖或需要重新设计时保留 fork 实现，不得以「上游已有类似结构」为由删除。
+- 调查阶段先出报告、经用户确认后才实施合并；报告结构见 [合并报告模板](merge-report.md)。确认前只做只读操作。
 
 | 领域 | 当前取舍 |
 | --- | --- |
@@ -31,7 +32,7 @@
 | 窗口层 | WindowKey/Request/Slot 保留；App.pointer、App.window、App.frame、App.link 按当前结构承载项目交接 |
 | 格式化结果 | 保留文档 id 与 job 匹配以及保存审批 save_id，检查三条结果消费路径 |
 
-上游重写窗口生命周期时，Shell 交接需要重新推导；转为在 upstream tag 上维护补丁集或将功能提交上游，停止整仓合并。先把技术方案记录在任务设计中，实施范围遵守用户已作出的决定。
+上游重写窗口生命周期时，Shell 交接需要重新推导。依赖上游窗口结构的提交默认不取，留在报告中列为暂缓；迁移窗口层属于独立设计任务，由用户先决定，迁移未完成时那部分上游功能不进入结果树。结果树中自有功能缺失时保持分支，不合成到 dev。
 
 ## 验收与提交
 

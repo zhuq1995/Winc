@@ -158,6 +158,9 @@ pub struct Language {
     /// 是否按差异文件（`diff -u` 的输出）整行着色：`+` 开头的是新增，`-` 开头的是删除，`@@` 开头的
     /// 是位置，`+++`、`---` 开头的是文件名。
     pub diff_lines: bool,
+    /// 是否按日志文件着色：时间戳、级别、地址、链接、路径、字符串、键、数字、异常和调用栈，
+    /// 其余文字不着色。每行独立分析。
+    pub log_lines: bool,
     /// 键与值之间的分隔符（YAML、CSS 的 `:`，TOML、INI 的 `=`）；为空时不识别键。
     ///
     /// 只识别行首（缩进和 YAML 列表的 `- ` 之后）的键。分隔符是 `:` 时，后面必须是空白或行尾，
@@ -171,6 +174,10 @@ pub struct Language {
     pub quoted_identifiers: bool,
     /// 标记语言的写法：标签、属性、实体，以及 HTML 中内嵌的脚本与样式。
     pub markup: Markup,
+    /// 文件第一行是否是 `---` 分隔的 frontmatter，内容按 TypeScript 着色（Astro）。
+    ///
+    /// 只有在文件第一行识别开头的 `---`；之后单独一行为 `---` 时结束。
+    pub frontmatter: bool,
     /// [`Markup::Html`] 中内容按脚本着色的标签名（不区分大小写），HTML 是 `<script>`；
     /// 微信小程序的 WXML 另有 `<wxs>`。
     pub script_tags: &'static [&'static str],
@@ -284,8 +291,8 @@ pub enum Markup {
     None,
     /// XML：标签、属性、实体与 CDATA。
     Xml,
-    /// HTML、SVG 与单文件组件（Vue、Svelte）：在 XML 之上，`<script>` 的内容按 TypeScript、
-    /// `<style>` 的内容按 SCSS 着色，标签名不区分大小写。
+    /// HTML、SVG 与单文件组件（Vue、Svelte、Astro）：在 XML 之上，`<script>` 的内容按
+    /// TypeScript、`<style>` 的内容按 SCSS 着色，标签名不区分大小写。
     Html,
 }
 
@@ -350,11 +357,12 @@ const RELATED: &[&[&str]] = &[
         "html",
         "vue",
         "svelte",
+        "astro",
         "wxml",
         "wxs",
     ],
     &[
-        "css", "scss", "sass", "less", "html", "vue", "svelte", "wxml", "wxss",
+        "css", "scss", "sass", "less", "html", "vue", "svelte", "astro", "wxml", "wxss",
     ],
     &["java", "kotlin", "scala", "groovy"],
     &["shell", "dockerfile", "makefile"],
@@ -443,6 +451,18 @@ impl Language {
             other => other,
         })
     }
+
+    /// 返回从文件第一行开始高亮时的行首状态。
+    ///
+    /// Astro 的首行 `---` 开始 frontmatter，因此从 [`crate::LineState::Start`] 开始；其余语言
+    /// 与 [`crate::LineState::Normal`] 相同。
+    pub fn start_state(&self) -> crate::LineState {
+        if self.frontmatter {
+            crate::LineState::Start
+        } else {
+            crate::LineState::Normal
+        }
+    }
 }
 
 /// 各语言共用的默认规则：全部关闭，各语言用 `..BASE` 覆盖需要的字段。
@@ -489,11 +509,13 @@ const BASE: Language = Language {
     hash_attributes: false,
     hash_lines: false,
     diff_lines: false,
+    log_lines: false,
     key_separators: &[],
     section_headers: false,
     quoted_keys: false,
     quoted_identifiers: false,
     markup: Markup::None,
+    frontmatter: false,
     script_tags: &["script"],
     stylesheet: false,
     colon_symbols: false,
@@ -584,6 +606,7 @@ static ALL: &[&Language] = &[
     &SVG,
     &VUE,
     &SVELTE,
+    &ASTRO,
     &WXML,
     &CSS,
     &SCSS,
@@ -594,6 +617,7 @@ static ALL: &[&Language] = &[
     &MARKDOWN,
     &LATEX,
     &DIFF,
+    &LOG,
     &CSV,
     &TSV,
 ];
@@ -677,12 +701,22 @@ pub fn detect(file_name: &str) -> &'static Language {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase());
 
-    if let Some(extension) = extension
-        && let Some(language) = ALL
+    if let Some(extension) = extension {
+        if let Some(language) = ALL
             .iter()
             .find(|l| l.extensions.contains(&extension.as_str()))
-    {
-        return language;
+        {
+            return language;
+        }
+        // 轮转的日志在扩展名之后带序号或日期（`app.log.1`、`app.log.2026-11-16`）。
+        let rotated =
+            !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        if rotated && let Some((stem, _)) = file_name.rsplit_once('.') {
+            let stem = stem.to_ascii_lowercase();
+            if stem.rsplit_once('.').is_some_and(|(_, ext)| ext == "log") {
+                return &LOG;
+            }
+        }
     }
 
     &PLAIN
