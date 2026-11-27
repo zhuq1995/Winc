@@ -275,6 +275,7 @@ fn round_trips_through_json() {
         git_auto_fetch: Some(true),
         git_staging_area: Some(true),
         repository_scan_depth: Some(4),
+        git_path: Some(r"C:\Tools\wslgit.exe".to_string()),
         git_worktree_root: Some("~/worktrees".to_string()),
         remote_enabled: Some(true),
         git_worktree_copy: vec![".env*".to_string(), "config/local.toml".to_string()],
