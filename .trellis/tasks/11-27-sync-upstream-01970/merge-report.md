@@ -98,3 +98,20 @@
 - 单窗口架构迁移：另立任务，按 F01–F04、F06–F08、F16、F21 重新设计，不在本轮范围。
 - `89862e7e`：先拆 `shell_integration` 模块再移植。
 - Linux arm64 打包（`6ca408aa`）与 Scoop／winget（`e12dd4aa`）：fork 需要这些发布渠道时再处理。
+
+## 7. 本地 Windows 包（F20）
+
+构建 HEAD `70f943ce`（`dev`），`VERSION` 0.1.733，未签名、未配置更新公钥（自动更新关闭）。
+
+| 项 | 结果 |
+| --- | --- |
+| 主程序与 pty | `cargo build --release --locked --target x86_64-pc-windows-msvc -p winc -p winc-pty` 完成 |
+| musl 监视器 | `cargo build --release --locked --target x86_64-unknown-linux-musl -p winc-watch` 完成 |
+| 服务进程与图标 | `cargo xtask server`、`cargo xtask icons` 完成 |
+| conpty | `release/windows/conpty.ps1` 退出 0，`conpty.dll`、`OpenConsole.exe` 已在 release 目录 |
+| 便携包 | `target/x86_64-pc-windows-msvc/release/bundle/portable/Winc-0.1.733-windows-x64-portable.zip`，8,220,932 字节，`unzip -t` 无错误，13 个文件 |
+| 安装包 | `target/x86_64-pc-windows-msvc/release/bundle/nsis/Winc-0.1.733-windows-x64-setup.exe`，5,873,889 字节，`FileVersion` 0.1.733、`ProductName` Winc |
+| 主程序哈希 | 包内 `winc.exe` 与 `target/x86_64-pc-windows-msvc/release/winc.exe` 同为 `19892e8c816588183e1f4f0007cf628527a397c022b50bb9aabcae3161ad5ecd` |
+| 必需文件 | `winc.exe`、`winc-pty.exe`、`conpty.dll`、`OpenConsole.exe`、`winc-watch`、`winc-server-Linux-{x86_64,aarch64}`、`winc.ico`、`bin/winc`、`bin/winc.cmd`、`LICENSE`、`NOTICE`、`data/README.txt` 齐全 |
+
+`winc.exe` 没有版本资源：仓库未使用 `winres`，版本号由 NSIS 脚本的 `VIProductVersion` 写进安装包。安装与注册表检查（`release/windows/verify.ps1`）需要单独授权。
