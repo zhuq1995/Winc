@@ -53,14 +53,25 @@
 
 ## 3. 自有功能影响面
 
-本轮不触碰 F01–F21 的实现文件：`winc.rs`、`app.rs`、`layout.rs`、`keymap/action.rs`、`app/lifecycle/**`、`app/input/mouse/**`、`view/workspace/**`、`app/git/commit/**`、`view/git/**` 均未改动。唯一触及设置页的提交 `d7f6831c` 只新增 `Setting::GitPath` 一项，fork 的页面行布局与 `Setting::GitOpenWorktree` 相关代码未变。
+本轮没有改动窗口与项目层：`winc.rs`（除既有 `set_staging` 调用）、`app.rs`、`layout.rs`、`keymap/action.rs`、`app/lifecycle/**`、`app/input/mouse/**`、`view/workspace/**` 均未变。以下文件承载 F01–F21 的实现，按「同文件迁就」处理：只取与自有功能不重叠的 hunk，取后逐项核对。
 
-| 受影响面 | 结果 |
+| 文件 | 承载的功能 | 本轮改动 | 核对结果 |
+| --- | --- | --- | --- |
+| `crates/winc-app/src/app/settings.rs` | F10 暂存区默认值（`Setting::GitStagingArea => config.git_staging_area != Some(false)`） | `d7f6831c` 新增 `set_git_path` | 默认值判断保持 `!= Some(false)`；设置页测试通过 |
+| `crates/winc-config/src/config.rs` | F10 字段与注释 | `d7f6831c` 新增 `git_path` | `git_staging_area` 字段、`stagingArea` 键与注释未变 |
+| `crates/winc-app/src/app/git.rs` | F09／F12 提交与暂存调度 | `d7f6831c` 改 Git 程序选择与缺失说明 | `directory_staging` 25 通过 |
+| `crates/winc-editor/src/git.rs` | F09 `commit_status`、F11 路径校验 | `d7f6831c` 新增 `locate` 支持 | `commit_status`、`check_index_paths`、`stage` 未变；`reaches` 门控未移植（第 5 节） |
+| `crates/winc-app/src/view/git/commit.rs` | F10 行内与目录按钮目标 | `d7f6831c` 画 Git 缺失提示 | 按钮目标判定未变 |
+| `crates/winc-editor/src/tools/format.rs`、`format/fragment.rs` | F15 格式化执行层 | `00baa285` 选区格式化 | `save_id`／`saving_document` 判定在 `crates/winc-app/src/app/editor/format.rs`，未变 |
+| `crates/winc-app/src/app/snapshot/editor/format.rs` | F15 测试 | `00baa285` 增片段格式化用例 | 见下 |
+
+| 功能 | 本轮实跑结果（Windows） |
 | --- | --- |
-| F09–F12 暂存与提交 | 未改动；`cargo test -p winc-app --lib directory_staging` 25 通过 |
-| F13／F14 复制名 | 未改动；`snapshot::git::branch`、`location_picker` 测试通过 |
-| F15 格式化保存 | `crates/winc-editor/src/tools/format` 新增 `fragment.rs`，`save_id`／`saving_document` 契约不变 |
-| F17 测试可重复性 | 新测试沿用 `cargo test` 现有夹具，未引入本机 PATH 依赖（`d7f6831c` 的 `reaches` 门控未移植，见第 5 节） |
+| F09／F10／F12 暂存与提交 | `cargo test -p winc-app --lib -- directory_staging` 25 通过 |
+| F13／F14 复制名 | `branch_ops_are_grouped_with_separators`、`copy_branch_name_stays_enabled_while_busy`、`location_menu_copies_the_selected_worktree_name` 通过 |
+| F10 四处默认值 | `app/settings.rs:761`、`app/git/commit/staging.rs:164`、`lib.rs:251`、`winc.rs:947` 仍为 `!= Some(false)`；`crates/winc-config` 的 `stagingArea` 键未变 |
+| F15 格式化保存 | 契约代码未变；`a_stale_format_result_is_discarded` 在 Windows 不编译（`app/editor/format.rs:1046` 的 `#[cfg(all(test, unix))] mod tests;`），属基线既有缺口 |
+| F17 测试可重复性 | 新测试沿用现有夹具，未引入本机 PATH 依赖；`reaches` 门控未移植（第 5 节） |
 | F18 CI 删除 | 保持删除，上游 `ci.yml` 未引入 |
 | F20 打包脚本 | 未改动 `release/windows/package.ps1` |
 
