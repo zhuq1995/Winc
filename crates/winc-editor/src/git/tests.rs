@@ -337,7 +337,7 @@ fn restoring_the_worktree_uses_only_the_index_even_before_the_first_commit() {
     std::fs::write(&literal, b"working\n").unwrap();
     std::fs::write(&other, b"other working\n").unwrap();
     let index = sh(&["ls-files", "--stage"]);
-    git.restore_worktree(&root, std::slice::from_ref(&literal))
+    git.discard_unstaged(&root, std::slice::from_ref(&literal))
         .unwrap();
     assert_eq!(std::fs::read(&literal).unwrap(), b"staged\n");
     assert_eq!(std::fs::read(&other).unwrap(), b"other working\n");
@@ -369,14 +369,12 @@ fn a_removed_worktree_does_not_redirect_commits_to_the_parent_repository() {
     let head = git.status(&root, &cancel).unwrap().oid.unwrap();
     std::fs::write(&file, b"work\n").unwrap();
     assert!(git.commit_status(&nested, &cancel).is_err());
-    assert!(git.stage_all_if_empty(&nested).is_err());
     let nested_file = nested.join("local.txt");
     let paths = std::slice::from_ref(&nested_file);
     std::fs::write(&nested_file, b"nested\n").unwrap();
     assert!(git.stage(&nested, paths).is_err());
     assert!(git.unstage(&nested, paths).is_err());
-    assert!(git.rollback_status(&nested, paths).is_err());
-    assert!(git.restore_worktree(&nested, paths).is_err());
+    assert!(git.discard_unstaged(&nested, paths).is_err());
     assert!(
         git.index_content(&root, &nested_file, &cancel)
             .unwrap()
@@ -403,85 +401,6 @@ fn a_removed_worktree_does_not_redirect_commits_to_the_parent_repository() {
     );
 }
 
-#[test]
-fn staging_a_file_replaced_by_a_directory_does_not_stage_its_children() {
-    let Some(git) = real_git() else {
-        return;
-    };
-    let root = crate::test_util::scratch("git-stage-directory-replacement");
-    git.operate(&root, &["init", "-q"]).unwrap();
-    git.operate(&root, &["config", "core.autocrlf", "false"])
-        .unwrap();
-    let file = root.join("entry");
-    let paths = std::slice::from_ref(&file);
-    std::fs::write(&file, b"base\n").unwrap();
-    git.stage(&root, paths).unwrap();
-    git.commit(&root, "base", false, false).unwrap();
-    std::fs::write(&file, b"staged\n").unwrap();
-    git.stage(&root, paths).unwrap();
-
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    let child = file.join("new.txt");
-    std::fs::write(&child, b"untracked\n").unwrap();
-    assert!(git.stage(&root, paths).is_err());
-    assert!(git.unstage(&root, paths).is_err());
-    git.stage(&root, &[]).unwrap();
-    git.unstage(&root, &[]).unwrap();
-    let cancel = Cancel::default();
-    assert_eq!(
-        git.index_content(&root, &file, &cancel).unwrap().as_deref(),
-        Some(b"staged\n".as_slice())
-    );
-    assert!(git.index_content(&root, &child, &cancel).unwrap().is_none());
-}
-
-#[test]
-fn partial_staging_refuses_a_link_checked_out_as_a_regular_file() {
-    let Some(git) = real_git() else {
-        return;
-    };
-    let root = crate::test_util::scratch("partial-checkout-link");
-    let sh = |args: &[&str]| git.operate(&root, args).unwrap();
-    sh(&["init", "-q"]);
-    sh(&["config", "core.symlinks", "false"]);
-    sh(&["config", "core.autocrlf", "false"]);
-    let file = root.join("[link].txt");
-    let spec = ":(literal)[link].txt";
-    std::fs::write(&file, b"target.txt").unwrap();
-    let oid = sh(&["hash-object", "-w", "--", "[link].txt"]);
-    let link = format!("120000,{},[link].txt", oid.trim());
-    sh(&["update-index", "--add", "--cacheinfo", &link]);
-    git.commit(&root, "link", false, false).unwrap();
-    let cancel = Cancel::default();
-    assert!(!winc_backend::fs::is_symlink(&file));
-    assert!(git.status(&root, &cancel).unwrap().entries.is_empty());
-
-    let index = || sh(&["ls-files", "--stage", "--", spec]);
-    let before = index();
-    assert!(before.starts_with("120000 "), "{before}");
-    let refused = winc_i18n::t!("git-stage-partial-symlink", name = "[link].txt");
-    let try_partial = || git.stage_content(&root, &file, b"partial\n".to_vec());
-    assert_eq!(try_partial(), Err(refused.clone()));
-    assert_eq!(index(), before);
-
-    std::fs::write(&file, b"another-target.txt").unwrap();
-    let status = git.status(&root, &cancel).unwrap();
-    assert!(
-        status
-            .entries
-            .iter()
-            .any(|e| e.path == file && e.is_symlink)
-    );
-    assert_eq!(try_partial(), Err(refused));
-    assert_eq!(index(), before);
-    assert_eq!(
-        git.index_content(&root, &file, &cancel).unwrap().unwrap(),
-        b"target.txt"
-    );
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 #[cfg(unix)]
 #[test]
 fn whole_staging_and_unstaging_preserve_the_link_mode_and_target() {
@@ -495,8 +414,6 @@ fn whole_staging_and_unstaging_preserve_the_link_mode_and_target() {
     let file = root.join("link.txt");
     let paths = std::slice::from_ref(&file);
     let cancel = Cancel::default();
-    let refused = winc_i18n::t!("git-stage-partial-symlink", name = "link.txt");
-    let try_partial = || git.stage_content(&root, &file, b"partial\n".to_vec());
     let check_index = |target: &[u8]| {
         let mode = sh(&["ls-files", "--stage", "--", "link.txt"]);
         assert!(mode.starts_with("120000 "), "{mode}");
@@ -514,7 +431,6 @@ fn whole_staging_and_unstaging_preserve_the_link_mode_and_target() {
             .iter()
             .any(|e| e.path == file && e.untracked() && e.is_symlink)
     );
-    assert_eq!(try_partial(), Err(refused.clone()));
     assert!(git.index_content(&root, &file, &cancel).unwrap().is_none());
     git.stage(&root, paths).unwrap();
     check_index(b"first-target");
@@ -522,7 +438,6 @@ fn whole_staging_and_unstaging_preserve_the_link_mode_and_target() {
 
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink("second-target", &file).unwrap();
-    assert_eq!(try_partial(), Err(refused));
     check_index(b"first-target");
     git.stage(&root, paths).unwrap();
     check_index(b"second-target");

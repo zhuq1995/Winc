@@ -10,51 +10,13 @@ use super::*;
 use crate::app::git::branch::{Then, keep_changes};
 use crate::app::lifecycle::notice::NoticeAction;
 
-/// 确认框记录发起仓库及所选文件的恢复基准。
-#[derive(Clone, Debug)]
-pub struct Rollback {
-    root: PathBuf,
-    paths: Vec<PathBuf>,
-    worktree: Option<WorktreeRollback>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct WorktreeRollback {
-    restore: Vec<PathBuf>,
-    trash: Vec<PathBuf>,
-}
-
-impl WorktreeRollback {
-    fn from_entries(entries: &[Entry], paths: &[PathBuf]) -> Self {
-        use winc_editor::git::Change;
-
-        let paths: HashSet<_> = paths.iter().collect();
-        let mut plan = Self::default();
-        for entry in entries.iter().filter(|e| paths.contains(&e.path)) {
-            if entry.conflicted() || entry.unstaged.is_none() {
-                continue;
-            }
-            // `git add -N` exposes a worktree addition without staged content.
-            if entry.untracked()
-                || (entry.staged.is_none()
-                    && matches!(entry.unstaged, Some(Change::Added | Change::Renamed)))
-            {
-                if !entry.is_dir {
-                    plan.trash.push(entry.path.clone());
-                }
-            } else {
-                plan.restore.push(entry.path.clone());
-            }
-            if entry.unstaged == Some(Change::Renamed) {
-                plan.restore.extend(entry.from.clone());
-            }
-        }
-        plan.restore.sort_unstable();
-        plan.restore.dedup();
-        plan.trash.sort_unstable();
-        plan.trash.dedup();
-        plan
-    }
+/// 回滚的目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollbackTo {
+    /// 暂存区和工作区都恢复为 `HEAD` 中的内容。
+    Head,
+    /// 工作区恢复为暂存区中的内容，暂存区不动。
+    Index,
 }
 
 /// 分支行右端同步控件的状态。
@@ -401,14 +363,7 @@ impl App {
         request: CommitRequest,
         scope: Option<CommitScope>,
     ) {
-        let stage_all = request.stage_all;
         let Some(sync) = request.sync else {
-            self.show_confirm(
-                t!("git-commit-all-confirm"),
-                t!("git-commit-all-confirm-detail"),
-                t!("git-commit-all-confirm-button"),
-                move |ok| ok.then(|| UserEvent::GitCommitConfirmed(root.clone(), request)),
-            );
             return;
         };
         let branch = self
@@ -459,12 +414,6 @@ impl App {
                 t!("git-commit-sync-confirm-button"),
             ),
         };
-        let detail = if stage_all {
-            let extra = t!("git-commit-all-confirm-detail");
-            format!("{extra}\n{detail}")
-        } else {
-            detail
-        };
         let buttons = vec![
             AlertButton::new(button),
             AlertButton::cancel(t!("common-cancel")),
@@ -475,9 +424,7 @@ impl App {
     }
 
     pub(in crate::app) fn confirmed_commit(&mut self, root: &Path, request: CommitRequest) {
-        if self.git.root.as_deref() == Some(root)
-            && (!request.stage_all || self.git.commit.staging())
-        {
+        if self.git.root.as_deref() == Some(root) {
             self.git_commit_request(request);
         }
     }
@@ -493,7 +440,6 @@ impl App {
         self.git_commit_request(CommitRequest {
             sync: follow_up,
             confirmed: true,
-            stage_all: false,
         });
     }
 
@@ -567,24 +513,6 @@ impl App {
         }
         let amend = self.git.commit.amend;
         let scope = CommitScope::of(status);
-        let save = || {
-            self.editor
-                .documents
-                .iter()
-                .filter(|doc| self.pending_git_save(doc))
-                .filter_map(|doc| doc.path.as_ref())
-                .filter(|path| {
-                    path.strip_prefix(&root)
-                        .is_ok_and(|rel| !rel.starts_with(".git"))
-                        && !status
-                            .ignored
-                            .iter()
-                            .any(|ignored| path.starts_with(ignored))
-                        && path.parent().is_some_and(|parent| {
-                            winc_editor::git::find_root(parent).as_ref() == Some(&root)
-                        })
-                })
-        };
         // 修改上次提交、合并或变基暂停时只动当前仓库。其他仓库有暂存的内容时，当前仓库只提交
         // 已暂存的部分，不扩大为全部已跟踪文件。
         let held = amend || status.operation.is_some();
@@ -599,13 +527,13 @@ impl App {
             .filter(|e| e.conflicted())
             .map(|e| e.path.clone())
             .collect();
-        let own = held || !conflicted.is_empty() || matches!(scope, CommitScope::Staged(_));
-        let all = !own && others.is_empty() && matches!(scope, CommitScope::All(_));
+        let all = !held && others.is_empty() && matches!(scope, CommitScope::All(_));
+        let own = held || all || !conflicted.is_empty() || matches!(scope, CommitScope::Staged(_));
         if !own && !all && others.is_empty() {
             self.flash(t!("git-commit-nothing-checked"));
             return;
         }
-        if all && !request.stage_all || request.sync.is_some() && !request.confirmed {
+        if request.sync.is_some() && !request.confirmed {
             let count = if all {
                 None
             } else if others.is_empty() {
@@ -622,21 +550,10 @@ impl App {
                 root,
                 CommitRequest {
                     confirmed: true,
-                    stage_all: all,
                     ..request
                 },
                 count,
             );
-            return;
-        }
-        if all {
-            let paths: Vec<PathBuf> = save().cloned().collect();
-            if self.save_dirty_documents(&paths) {
-                self.stage_for_commit(CommitRequest {
-                    stage_all: false,
-                    ..request
-                });
-            }
             return;
         }
         self.set_commit_follow_up(request);
@@ -644,7 +561,19 @@ impl App {
             return;
         }
         self.clear_commit_follow_up();
-        if !self.save_dirty_documents(&conflicted) {
+        // 提交全部时按磁盘上的内容提交：这些文件在编辑器里未保存的修改先保存；冲突的文件同样
+        // 先保存，下面检查的是磁盘上的内容。
+        let mut saved = conflicted.clone();
+        if all {
+            saved.extend(
+                status
+                    .entries
+                    .iter()
+                    .filter(|e| !e.untracked() && !e.conflicted())
+                    .map(|e| e.path.clone()),
+            );
+        }
+        if !self.save_dirty_documents(&saved) {
             return;
         }
         // 仍有冲突标记的文件不能提交，否则 `git add` 将其视为已解决，标记和两侧内容会一并进入
@@ -668,7 +597,7 @@ impl App {
         }
         self.set_commit_follow_up(request);
         let options = winc_editor::git::CommitOptions {
-            all: false,
+            all,
             amend,
             sign_off: self.commit_signs_off(),
             no_verify: self.git.commit.no_verify,
@@ -779,25 +708,20 @@ impl App {
         self.run_branch_command(crate::app::input::context_menu::MenuCommand::GitSkip);
     }
 
-    /// 暂存区视图回滚组内的工作区改动，勾选式回滚组内勾选的文件。
+    /// 回滚组 `group` 的文件：暂存区视图中回滚到暂存区，勾选式下回滚到 `HEAD`。
     pub(super) fn ask_rollback(&mut self, group: CommitGroup) {
         let Some(status) = self.git.status.as_ref() else {
             return;
         };
         let staging = self.git.commit.staging();
-        if staging && group != CommitGroup::Changes {
-            return;
-        }
-        let paths: Vec<_> = status
+        let paths: Vec<PathBuf> = status
             .entries
             .iter()
             .filter(|e| group.holds(e, staging) && (staging || self.git.commit.checked(e)))
             .map(|e| e.path.clone())
             .collect();
-        if paths.is_empty() && !staging {
-            self.flash(t!("git-rollback-nothing-checked"));
-        } else {
-            self.confirm_rollback(paths);
+        if !paths.is_empty() {
+            self.confirm_commit_rollback(paths);
         }
     }
 
@@ -808,201 +732,141 @@ impl App {
             || self.git.branch.running.is_some()
     }
 
-    /// 先请用户确认，确认后回滚 `paths`。
-    pub(in crate::app) fn confirm_rollback(&mut self, paths: Vec<PathBuf>) {
-        let Some(rollback) = self.rollback_request(paths) else {
+    /// 读取仓库 `root` 的状态：当前仓库读 `GitState::status`，其他仓库读最近一次读到的状态；
+    /// 还没有读到时返回 `None`。
+    pub(in crate::app) fn status_in<R>(
+        &self,
+        root: &Path,
+        read: impl FnOnce(&Status) -> R,
+    ) -> Option<R> {
+        if self.git.root.as_deref() == Some(root) {
+            return self.git.status.as_ref().map(read);
+        }
+        let summaries = (self.git.summaries.lock()).unwrap_or_else(PoisonError::into_inner);
+        summaries.get(root).map(read)
+    }
+
+    /// 回滚 `paths`：暂存区视图中回滚到暂存区，略过没有未暂存更改的文件；只选了冲突的文件时回滚到
+    /// `HEAD`，冲突的文件在暂存区中没有可还原的版本。勾选式下回滚到 `HEAD`。
+    pub(in crate::app) fn confirm_commit_rollback(&mut self, paths: Vec<PathBuf>) {
+        if !self.git.commit.staging() {
+            self.confirm_rollback(paths);
+            return;
+        }
+        let Some(root) = self.git.root.clone() else {
             return;
         };
+        let pick = |status: &Status| {
+            let paths_where = |keep: fn(&Entry) -> bool| -> Vec<PathBuf> {
+                (status.entries.iter())
+                    .filter(|e| keep(e) && paths.contains(&e.path))
+                    .map(|e| e.path.clone())
+                    .collect()
+            };
+            let unstaged = paths_where(|e| e.unstaged.is_some() && !e.conflicted());
+            (unstaged, paths_where(Entry::conflicted))
+        };
+        let (unstaged, conflicts) = self.status_in(&root, pick).unwrap_or_default();
+        if unstaged.is_empty() && !conflicts.is_empty() {
+            self.confirm_rollback(conflicts);
+            return;
+        }
+        if unstaged.is_empty() {
+            self.flash(t!("git-rollback-nothing-unstaged"));
+            return;
+        }
+        self.confirm_rollback_to(unstaged, RollbackTo::Index);
+    }
+
+    /// 确认后把 `paths` 回滚到 `HEAD`。
+    fn confirm_rollback(&mut self, paths: Vec<PathBuf>) {
+        self.confirm_rollback_to(paths, RollbackTo::Head);
+    }
+
+    /// 确认后把 `paths` 回滚到 `to`。
+    fn confirm_rollback_to(&mut self, paths: Vec<PathBuf>, to: RollbackTo) {
         if self.rollback_busy() {
             self.flash(t!("git-op-busy"));
-        } else if self.window.handle.is_some() {
-            self.prompt_rollback(rollback);
-        } else {
-            // 没有窗口（测试中）时直接回滚。
-            self.git_rollback(rollback);
+            return;
         }
-    }
-
-    pub(in crate::app) fn rollback_request(&self, mut paths: Vec<PathBuf>) -> Option<Rollback> {
-        let root = self.git.root.clone()?;
-        let status = self.git.status.as_ref()?;
-        paths.sort_unstable();
-        paths.dedup();
-        let worktree = if self.git.commit.staging() {
-            let plan = WorktreeRollback::from_entries(&status.entries, &paths);
-            paths.retain(|path| {
-                plan.restore.binary_search(path).is_ok() || plan.trash.binary_search(path).is_ok()
-            });
-            Some(plan)
-        } else {
-            None
-        };
-        (!paths.is_empty()).then_some(Rollback {
-            root,
-            paths,
-            worktree,
-        })
-    }
-
-    pub(in crate::app) fn prompt_rollback(&mut self, rollback: Rollback) {
-        let message = match rollback.paths.as_slice() {
+        let message = match paths.as_slice() {
             [one] => {
                 let name = winc_editor::display_name(one);
                 t!("git-rollback-confirm-one", name = name)
             }
             many => t!("git-rollback-confirm-many", count = many.len()),
         };
-        let detail = if rollback.worktree.is_some() {
-            t!("git-rollback-index-detail")
-        } else {
-            t!("git-rollback-confirm-detail")
-        };
-        let button = t!("git-rollback-confirm-button");
-        self.show_confirm(&message, detail, button, move |ok| {
-            ok.then(|| UserEvent::GitRollback(rollback.clone()))
-        });
-    }
-
-    /// 回滚确认只适用于发起时的仓库和恢复基准。
-    pub(in crate::app) fn git_rollback(&mut self, rollback: Rollback) {
-        let Rollback {
-            root,
-            paths,
-            worktree,
-        } = rollback;
-        if self.git.root.as_ref() != Some(&root) || self.git.commit.staging() != worktree.is_some()
-        {
-            self.flash(t!("git-rollback-changed"));
-            return;
-        }
-        if self.rollback_busy() {
-            self.flash(t!("git-op-busy"));
-            return;
-        }
-        if let Some(plan) = worktree {
-            if self.rollback_saving(&plan.restore) || self.rollback_saving(&plan.trash) {
-                self.flash(t!("git-rollback-saving"));
-                return;
-            }
-            let sender = self.git.commit.results.0.clone();
-            let index_version = self.git.commit.index_version;
-            self.git.commit.busy = true;
-            self.run_git_job(move |git, root| {
-                let result = git.and_then(|git| {
-                    let mut check = paths.clone();
-                    check.extend(plan.restore.iter().cloned());
-                    check.sort_unstable();
-                    check.dedup();
-                    if winc_editor::git::find_root(root).as_deref() != Some(root)
-                        || WorktreeRollback::from_entries(
-                            &git.rollback_status(root, &check)?,
-                            &paths,
-                        ) != plan
-                    {
-                        return Err(t!("git-rollback-changed").to_owned());
-                    }
-                    for path in &plan.restore {
-                        match winc_backend::fs::symlink_metadata(path) {
-                            Ok(meta) if meta.is_dir() => {
-                                return Err(t!("git-rollback-changed").to_owned());
-                            }
-                            Ok(_) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(e) => return Err(e.to_string()),
-                        }
-                    }
-                    git.restore_worktree(root, &plan.restore)?;
-                    if !plan.restore.is_empty()
-                        && !plan.trash.is_empty()
-                        && WorktreeRollback::from_entries(
-                            &git.rollback_status(root, &plan.trash)?,
-                            &plan.trash,
-                        )
-                        .trash
-                            != plan.trash
-                    {
-                        return Err(t!("git-rollback-changed").to_owned());
-                    }
-                    Ok(paths.len())
-                });
-                let trash = (!plan.trash.is_empty() && result.is_ok())
-                    .then_some((plan.trash, index_version));
-                let _ = sender.send(Outcome::RolledBack(result, root.to_path_buf(), trash));
+        if self.window.handle.is_some() {
+            let detail = match to {
+                RollbackTo::Head => t!("git-rollback-confirm-detail"),
+                RollbackTo::Index => t!("git-rollback-index-detail"),
+            };
+            let button = t!("git-rollback-confirm-button");
+            self.show_confirm(&message, detail, button, move |ok| {
+                ok.then(|| UserEvent::GitRollback(paths.clone(), to))
             });
             return;
         }
-        self.rollback_to_head(&paths);
+        // 没有窗口（测试中）时直接回滚。
+        self.git_rollback(paths, to);
     }
 
-    fn rollback_saving(&self, paths: &[PathBuf]) -> bool {
-        self.editor.documents.iter().any(|doc| {
-            doc.path
-                .as_ref()
-                .is_some_and(|path| paths.binary_search(path).is_ok())
-                && (self.saving(doc.id) || self.format.saving_document(doc.id))
-        })
-    }
-
-    fn finish_rollback_trash(
-        &self,
-        root: &Path,
-        paths: &[PathBuf],
-        index_version: u64,
-    ) -> Result<(), String> {
-        if self.git.root.as_deref() != Some(root)
-            || !self.git.commit.staging()
-            || self.git.commit.index_version != index_version
-            || self.rollback_busy()
-        {
-            return Err(t!("git-rollback-changed").to_owned());
-        }
-        if self.rollback_saving(paths) {
-            return Err(t!("git-rollback-saving").to_owned());
-        }
-        for path in paths {
-            let result = winc_backend::ensure_local(path)
-                .and_then(|()| winc_backend::fs::symlink_metadata(path))
-                .and_then(|meta| {
-                    if meta.is_file() || meta.is_symlink() {
-                        (self.trash)(path)
-                    } else {
-                        Err(std::io::Error::other(t!("git-rollback-changed")))
-                    }
-                });
-            if let Err(e) = result {
-                let (name, error) = (winc_editor::display_name(path), e.to_string());
-                return Err(t!("git-rollback-file-failed", name = name, error = error));
-            }
-        }
-        Ok(())
-    }
-
-    /// 勾选式恢复 HEAD 的内容，新增和未跟踪文件移到废纸篓。
-    fn rollback_to_head(&mut self, paths: &[PathBuf]) {
-        let Some(status) = self.git.status.as_ref() else {
+    /// 把 `paths` 回滚到 `to`，未跟踪的文件移到废纸篓。
+    ///
+    /// 回滚到 `HEAD` 时，新加入版本管理的文件从暂存区移除并移到废纸篓。已打开的文档由目录监视
+    /// 重新读取。
+    pub(in crate::app) fn git_rollback(&mut self, paths: Vec<PathBuf>, to: RollbackTo) {
+        let Some(root) = self.git.root.clone() else {
             return;
         };
-        let mut restore = Vec::new();
-        let mut added = Vec::new();
-        let mut trash = Vec::new();
-        for entry in status.entries.iter().filter(|e| paths.contains(&e.path)) {
-            if entry.untracked() {
-                trash.push(entry.path.clone());
-            } else if entry.staged == Some(winc_editor::git::Change::Added) {
-                added.push(entry.path.clone());
-                trash.push(entry.path.clone());
-            } else {
-                restore.push(entry.path.clone());
-                restore.extend(entry.from.clone());
+        let sort = |status: &Status| {
+            let (mut restore, mut added, mut trash) = (Vec::new(), Vec::new(), Vec::new());
+            for entry in status.entries.iter().filter(|e| paths.contains(&e.path)) {
+                if entry.untracked() {
+                    trash.push(entry.path.clone());
+                } else if to == RollbackTo::Index {
+                    restore.push(entry.path.clone());
+                } else if entry.staged == Some(winc_editor::git::Change::Added) {
+                    added.push(entry.path.clone());
+                    trash.push(entry.path.clone());
+                } else {
+                    restore.push(entry.path.clone());
+                    restore.extend(entry.from.clone());
+                }
             }
-        }
+            (restore, added, trash)
+        };
+        let Some((restore, added, trash)) = self.status_in(&root, sort) else {
+            return;
+        };
         let count = paths.len();
-        // 移到废纸篓在界面线程上做（和文件树的删除同一个入口），git 在后台。
-        for path in &trash {
-            if let Err(e) = (self.trash)(path) {
-                let (name, error) = (winc_editor::display_name(path), e.to_string());
-                self.notify(t!("git-rollback-file-failed", name = name, error = error));
-            }
+        // 本机的文件在界面线程上移到废纸篓（和文件树的删除同一个入口）；远端主机上的文件在后台
+        // 直接删除，删完后再刷新一次状态。git 在后台。
+        if let Some(first) = trash.first().cloned() {
+            let (to_trash, remote) = (self.trash, winc_backend::is_remote(&first));
+            let remove = move || -> Vec<(PathBuf, std::io::Result<()>)> {
+                (trash.into_iter())
+                    .map(|path| {
+                        let result = match winc_backend::is_remote(&path) {
+                            true => winc_backend::fs::remove_all(&path),
+                            false => to_trash(&path),
+                        };
+                        (path, result)
+                    })
+                    .collect()
+            };
+            self.file_work(&first, remove, move |app, results| {
+                for (path, result) in results {
+                    if let Err(e) = result {
+                        let (name, error) = (winc_editor::display_name(&path), e.to_string());
+                        app.notify(t!("git-rollback-file-failed", name = name, error = error));
+                    }
+                }
+                if remote {
+                    app.git_refresh();
+                    app.git_read_summaries();
+                }
+            });
         }
         if restore.is_empty() && added.is_empty() {
             self.flash(t!("git-rollback-done", count = count));
@@ -1013,9 +877,12 @@ impl App {
         self.git.commit.busy = true;
         self.run_git_job(move |git, root| {
             let result = git
-                .and_then(|git| git.rollback(root, &restore, &added))
+                .and_then(|git| match to {
+                    RollbackTo::Head => git.rollback(root, &restore, &added),
+                    RollbackTo::Index => git.discard_unstaged(root, &restore),
+                })
                 .map(|()| count);
-            let _ = sender.send(Outcome::RolledBack(result, root.to_path_buf(), None));
+            let _ = sender.send(Outcome::RolledBack(result, root.to_path_buf()));
         });
     }
 
@@ -1123,6 +990,9 @@ impl App {
                     self.git_refresh();
                 }
                 Outcome::Staged(result, root) => self.staging_finished(result, &root),
+                Outcome::IndexText(root, path, version, text) => {
+                    self.index_text_arrived(&root, path, version, text);
+                }
                 Outcome::OtherStaged(result) => self.other_staging_finished(result),
                 Outcome::TodoChecked(count, root) => self.todo_checked(count, &root),
                 Outcome::Reformatted(count, root) => self.reformatted(count, &root),
@@ -1160,18 +1030,13 @@ impl App {
                         self.git_refresh();
                     }
                 }
-                Outcome::RolledBack(result, root, trash) => {
+                Outcome::RolledBack(result, root) => {
                     let here = self.git.root.as_deref() == Some(root.as_path());
                     if here {
                         self.git.commit.busy = false;
                     }
-                    let result = result.and_then(|count| {
-                        if let Some((paths, version)) = trash {
-                            self.finish_rollback_trash(&root, &paths, version)?;
-                        }
-                        Ok(count)
-                    });
                     if !here {
+                        self.git_read_summaries();
                         let name = winc_editor::display_name(&root);
                         match result {
                             Ok(count) => {

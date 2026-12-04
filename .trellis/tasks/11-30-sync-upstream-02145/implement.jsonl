@@ -1,0 +1,7 @@
+{"file":".trellis/tasks/11-30-sync-upstream-02145/merge-report.md","reason":"本轮范围、提交分类、删除清单与验证方案"}
+{"file":".trellis/tasks/11-30-sync-upstream-02145/research-staging-graft.md","reason":"上游暂存实现的文件与函数清单、fork 独有 18 项、缺口 4 个结构"}
+{"file":".trellis/tasks/11-30-sync-upstream-02145/research-commit-classification.md","reason":"A 类 96 条提交的 11 批移植顺序与同文件冲突清单"}
+{"file":".trellis/spec/backend/git-staging.md","reason":"既有暂存与提交的跨层契约，改接后需重写"}
+{"file":".trellis/spec/backend/window-projects.md","reason":"项目与仓库状态所有权，暂存改接不得跨越窗口交接边界"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Git 命令层、应用层状态与视图之间的状态契约"}
+{"file":".agents/skills/winc-merge-upstream/references/fork-features.md","reason":"F01–F21 行为契约与合并后需更新的保留清单"}

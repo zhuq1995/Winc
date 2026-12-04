@@ -396,6 +396,7 @@ pub(super) fn parse_diff_tree(output: &[u8], root: &Path) -> Vec<CommitFile> {
 /// 解析 `git status --porcelain=v2 -z --branch` 的输出。
 ///
 /// 路径相对于 `root`，返回的是绝对路径。
+#[cfg(test)]
 pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
     parse_status_with_limit(output, root, STATUS_LIMIT)
 }

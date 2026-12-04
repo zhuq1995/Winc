@@ -26,9 +26,9 @@
 | F07 | 提示归属、保存期间推迟关闭、退出优先与禁止新建 | `crates/winc-app/src/app/lifecycle/closing.rs` |
 | F08 | 项目现场、备份恢复、独立进程与真正空项目复用 | `crates/winc-app/src/app/workspace/session.rs` |
 | F09 | UI 与命令行共享真实 Git 索引，提交取索引 | `crates/winc-app/src/app/git/commit/staging.rs` |
-| F10 | 暂存区默认开启、两组视图、行尾 ＋／− 与设置开关 | `crates/winc-app/src/app/settings.rs` |
+| F10 | 暂存区默认关闭、两组视图、行尾 ＋／− 与设置开关 | `crates/winc-app/src/app/settings.rs` |
 | F11 | 块与行暂存、历史差异隔离、路径与符号链接边界 | `crates/winc-core/src/diff/staging.rs` |
-| F12 | 暂存队列、提交互斥、根目录与 worktree 生命周期 | `crates/winc-app/src/app/git/commit/staging.rs` |
+| F12 | 暂存队列、暂存区文本读取、提交互斥与根目录生命周期 | `crates/winc-app/src/app/git/commit/staging.rs` |
 | F13 | 分支菜单复制分支名，含当前分支 | `crates/winc-app/src/app/git/branch.rs` |
 | F14 | 位置菜单复制工作树名 | `crates/winc-app/src/app/input/context_menu/run.rs` |
 | F15 | 格式化结果与保存审批按作业号匹配 | `crates/winc-app/src/app/editor/format.rs` |
@@ -116,41 +116,39 @@
 
 ### F09 真实索引
 
-- 暂存和取消暂存与终端共享 Git 索引。默认暂存区视图从索引提交，显示列表截断时仍读取真实提交范围。空索引且当前仓库有改动时，普通提交、提交并推送和提交并同步均确认暂存全部非忽略的更改，含未跟踪文件。取消保留原状态，提交失败保留索引和草稿。
-- `crates/winc-app/src/app/git/commit/actions.rs` 的 `git_commit_request`、`confirmed_commit`、`commit_with_status` 管理范围与续接。`crates/winc-editor/src/git.rs` 的 `Git::commit_status` 读取完整状态。`crates/winc-editor/src/git/commit.rs` 的 `Git::stage_all_if_empty` 在暂存前再次检查索引，`Git::commit_with` 执行提交。
-- 当前部分暂存计算三份文本，调用 `stage_content` 写入索引内容；合并按行为验收，不要求固定为 `git apply --cached`。
-- 检查同一文件两处改动时只暂存一处，提交后用 `git diff` 检查另一处。运行 `cargo test -p winc-app --lib directory_staging::save_and_commit`，覆盖确认、忽略文件范围、先保存后暂存、索引变化、钩子拒绝和推送／同步续接。
+- 暂存和取消暂存与终端共享 Git 索引。提交来源是真实索引；暂存区视图与勾选式都按 `CommitScope::of(status)` 判定范围：有已暂存内容提交索引，没有任何已暂存内容且工作区有改动时范围为 `All`，执行 `git commit --all`，不弹暂存确认。取消不提交，提交失败保留索引和草稿。
+- `crates/winc-app/src/app/git/commit/actions.rs` 的 `git_commit_request`、`confirmed_commit`、`commit_with_status` 管理范围与续接；`CommitScope::{Staged, All, Nothing}` 定义在 `crates/winc-app/src/app/git/commit/state.rs`。`crates/winc-editor/src/git.rs` 的 `Git::commit_status` 读取完整状态，`crates/winc-editor/src/git/commit.rs` 的 `Git::commit_with` 执行提交。
+- 部分暂存计算三份文本，调用 `Git::stage_content` 写入索引内容；合并按行为验收，不要求固定为 `git apply --cached`。
+- 检查同一文件两处改动时只暂存一处，提交后用 `git diff` 检查另一处。运行 `cargo test -p winc-app --lib snapshot::git::commit`，覆盖两组视图、提交范围、钩子拒绝与推送／同步续接。
 
 ### F10 默认暂存区与按钮
 
-- 默认：`git.stagingArea` 缺省即开启，显式 `false` 关闭。以下四处都是 `git_staging_area != Some(false)`：
-  - `crates/winc-app/src/lib.rs`：首次启动。
-  - `crates/winc-app/src/winc.rs::add_project`：新项目初始化。
-  - `crates/winc-app/src/app/git/commit/staging.rs::apply_staging_view`：应用设置。
-  - `crates/winc-app/src/app/settings.rs`：设置选中状态。
-- `crates/winc-config/src/config.rs::Config::git_staging_area` 的注释与四处一致。
-- 入口：设置 › Git › 显示暂存区；提交视图 ⋯ 菜单的 `CommitStagingArea`／`CommitChangeList`；`toggle_staging_area`。
-- UI：暂存区视图按已暂存/未暂存分组，文件行尾 `CommitTarget::StageFile(index, on)` 显示 ＋／−；`crates/winc-app/src/view/git/commit.rs::file_action_targets` 负责命中。差异块/行采用上游 `DiffTarget::Include`／`IncludeLine` 复选框。
-- 目录行尾 `CommitTarget::DirStage(row, on)` 与分组标题 `GroupStage(group)` 同样提供 ＋／−；目录范围来自 `commit_rows().dir(group, dir)`，包含折叠的子目录且只取当前组内文件。长目录名展开时按钮随全名移动，包含顶部固定目录；名称裁剪、提示与点击命中保持一致；历史浏览、勾选式和冲突目录隐藏暂存按钮。
-- 目录回归入口：`crates/winc-app/src/app/snapshot/directory_staging.rs` 使用真实 Git 索引和离屏鼠标操作；检查目录外已暂存文件、其他分组未跟踪文件及磁盘内容保持原状，并检查长名展开与固定目录按钮的命中。
-- 「更改」组的文件、目录、组标题和「放弃所有更改」按选中组或受跟踪的未暂存改动回滚。`crates/winc-app/src/app/git/commit/actions.rs` 的 `rollback_request`、`git_rollback` 校验发起仓库和范围，`crates/winc-editor/src/git/commit.rs` 的 `Git::restore_worktree` 从索引恢复磁盘。未跟踪单项和暂存删除后重建的同名文件送废纸篓。勾选式回滚使用 HEAD。
-- 运行 `cargo test -p winc-app --lib directory_staging`，检查同一文件两组的右键和键盘、折叠目录、多选、批量放弃以及暂存新增、改名、删除后重建。对照磁盘内容、索引和 HEAD。
+- 默认：`git.stagingArea` 缺省为关闭，显式 `true` 开启。以下两处都取 `== Some(true)`：
+  - `crates/winc-app/src/app/git/commit.rs::staging`：视图开关。
+  - `crates/winc-app/src/app/settings.rs`：设置选中状态与写入。
+- 启动和新窗口不写这一项；未设置时显示勾选式。
+- 入口：设置 › Git › 显示暂存区；提交视图 ⋯ 菜单的 `CommitStagingArea`／`CommitChangeList`；`toggle_staging_area`。设置开关与菜单项读写同一个值。
+- UI：暂存区视图按已暂存/未暂存分组，文件行尾 `CommitTarget::StageFile(index, on)` 显示 ＋／−，组标题用 `CommitTarget::GroupStage(group)`；`crates/winc-app/src/view/git/commit.rs::file_action_targets` 负责命中。差异块/行采用上游 `DiffTarget::Include`／`IncludeLine` 复选框。
+- 目录批量：`CommitRows::dir(group, dir)`（`crates/winc-app/src/app/git/commit.rs`）取当前组内全部成员，包含折叠的子目录；复用 `App::stage_paths`。长目录名展开时按钮随全名移动，包含顶部固定目录；名称裁剪、提示与点击命中保持一致；历史浏览、勾选式和冲突目录隐藏暂存按钮。
+- 目录与菜单回归入口：`crates/winc-app/src/app/snapshot/git/commit/staging.rs` 的 `the_tree_and_tab_menus_stage_and_roll_back_a_changed_file`，使用真实 Git 索引和离屏鼠标操作。
+- 「更改」组的文件、目录、组标题和「放弃所有更改」按选中组或受跟踪的未暂存改动回滚。`crates/winc-app/src/app/git/commit/actions.rs` 的 `git_rollback(paths, to)` 校验发起仓库和范围：`RollbackTo::Index` 走 `Git::discard_unstaged`（索引→工作区），`RollbackTo::Head` 走 `Git::rollback`（HEAD 基准）。未跟踪单项和暂存删除后重建的同名文件送废纸篓。
+- 运行 `cargo test -p winc-app --lib snapshot::git::commit`，检查同一文件两组的右键和键盘、折叠目录、多选、批量放弃以及暂存新增、改名、删除后重建。对照磁盘内容、索引和 HEAD。
 - `GitStageAll`、`GitUnstageAll`、`GitStageFile` 是整文件命令。`stage_all` 暂存列表中的受跟踪改动，保留已暂存删除及重建的同名未跟踪文件。当前文件命令和文件树、标签页右键支持只在编辑器中修改的文件。
-- 检查：全新配置首次启动、第二个项目、切换设置、重启四条路径；显式 false 仍可切到勾选式。只保留核心索引代码不能证明默认视图或入口保留。
+- 检查：全新配置首次启动、第二个项目、切换设置、重启四条路径；缺省与显式 false 都显示勾选式，显式 true 显示两组。
 
 ### F11 部分暂存与边界
 
 - 实现：`crates/winc-core/src/diff/staging.rs` 的 `stage`、`unstage`、`staged_picks`；`crates/winc-app/src/app/diff.rs::toggle_diff_part`；`crates/winc-app/src/app/git/commit/state.rs::stages_by_hunk`；`crates/winc-app/src/view/diff.rs`。
 - 整文件、整块、单行暂存／取消暂存共用真实索引。提交视图以 `(CommitGroup, 路径)` 区分同一路径的两组行，右键和空格键按选中组执行。历史差异隐藏暂存控件并移除命中区域。
-- 契约：部分操作根据 Git 对象模式与磁盘类型拒绝符号链接，包括 `core.symlinks=false` 的普通文件检出。支持整文件暂存，保留链接模式；二进制、非 UTF-8 和冲突条目沿用各自边界。
-- 实现：`crates/winc-editor/src/git/parse.rs` 读取状态中的 `120000` 模式，`crates/winc-editor/src/git/commit.rs::Git::check_partial_path` 在部分读写前校验路径。选择的文件路径被普通目录替换时拒绝整文件暂存与取消暂存；路径按 `:(literal)` 传入。
+- 契约：`stages_by_hunk` 对符号链接返回 false，只提供整文件暂存与取消暂存；整文件操作保留链接模式。二进制、非 UTF-8 和冲突条目沿用各自边界。
+- 路径：`crates/winc-editor/src/git/pathspec.rs` 的 `relative_all` 给每个路径加 `:(literal)`，`path_batches` 按 24 000 字节分批。暂存、取消暂存、回滚与提交按字面路径操作，不额外拦截符号链接、普通目录或嵌套仓库。
 - 保留上游唯一实现，禁止恢复 `crates/winc-editor/src/git/staging.rs`、`crates/winc-app/src/app/git/commit/stage.rs` 两份并行实现。
-- 测试：`partial_staging_refuses_a_link_checked_out_as_a_regular_file`、`staging_a_file_replaced_by_a_directory_does_not_stage_its_children`，以及核心部分暂存和真实仓库路径用例。
+- 测试：`whole_staging_and_unstaging_preserve_the_link_mode_and_target`（unix）、`symbolic_links_have_no_partial_staging_controls`，以及核心部分暂存和真实仓库路径用例。
 
 ### F12 暂存/提交队列与资源
 
-- `crates/winc-app/src/app/git/commit/staging.rs` 的 `StageJob::{Add,AddAll,Remove,Part}`、`push_staging`、`pump_staging`、`staging_finished` 维护索引队列，加项在目标文件保存成功后入队。`crates/winc-app/src/app/git/commit.rs` 的 `commit_queued` 记录提交请求与推送／同步意图。
-- 当前项目的索引写入串行，提交等待写入结束。失败时清队列并按真实状态刷新。不同项目的同一仓库及终端写入可以交错。指定路径写入和回滚前校验工作树根，缺失时停止。
+- `crates/winc-app/src/app/git/commit/staging.rs` 的 `StageJob::{Add,Remove,Part}`、`push_staging`、`pump_staging`、`staging_finished` 维护索引队列；`CommitState::index`（`HashMap<PathBuf, IndexText>`）保存打开着差异的文件在暂存区中的文本，`sync_index_texts`、`index_text_arrived`、`index_version` 处理异步读取与作废。`crates/winc-app/src/app/git/commit.rs` 的 `commit_queued` 记录提交请求与推送／同步意图。
+- 当前项目的索引写入串行，提交等待写入结束；写完后重读状态并调用 `sync_index_texts`。失败时清队列并按真实状态刷新。不同项目的同一仓库及终端写入可以交错。指定路径写入和回滚前校验工作树根，缺失时停止。
 - `CommitState::staging()` 表示视图开关，不能作为写入互斥标志；`staging_finished` 根据 root 匹配结果归属。
 - 检查：连续点暂存后提交、索引锁失败、写入中切项目/关闭项目、操作完移除 worktree；检查内容与锁文件，不能只看 busy 图标。
 
@@ -233,7 +231,7 @@
 | F01/F05/F07/F16/F21 | 离屏测试不建系统窗口；macOS sheet、窗口关闭回调和终端焦点依赖操作系统。 | Windows 用 F21 查询实际窗口回调；macOS 运行切换、关窗后重开和提示用例；按测试枚举确认平台条件。 |
 | F07 | 后台 worktree 移除提示可保留到项目重新接窗；另存为、保存审批和原生 sheet 分别路由。 | 逐项从发起项目操作，切换后检查取消与完成的归属。 |
 | F08 | 无目录项目共用 `backups/empty` 与一个独占锁。 | `folderless_backups_restore_beside_the_last_folder` 检查目录启动时恢复后台开始页。未持有锁的项目沿退出保存确认处理。 |
-| F09/F11/F12 | 空索引检查与 `git add --all` 分两步执行；路径验证与 Git 执行之间允许外部文件系统和索引变化。 | 保留真实索引、队列、文件替换和错误反馈检查，终端并发单列。 |
+| F09/F11/F12 | 暂存区默认为关闭，路径按 `:(literal)` 与分批参数交给 Git；读写之间允许外部文件和索引变化。 | 保留真实索引、队列、文件替换和错误反馈检查，终端并发单列。 |
 | F15/F17 | 格式化脚本与部分 Git snapshot 使用 Unix 测试，Windows 不枚举这些用例。 | Unix 运行格式化作业号、工作树确认与刷新动画测试。 |
 
 ## 验收方法

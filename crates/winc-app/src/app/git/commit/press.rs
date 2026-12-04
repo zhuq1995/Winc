@@ -209,7 +209,9 @@ impl App {
                 };
                 let group = match target {
                     CommitTarget::FileIn(_, group) => Some(group),
-                    _ => None,
+                    _ => self
+                        .commit_file_row_at(self.pointer.mouse.1, i)
+                        .and_then(|row| self.commit_rows().group_of(row)),
                 };
                 self.focus = Focus::CommitList;
                 // ⌘ 单击加选或取消，⇧ 单击选到这一行：只改选区，不换预览。
@@ -256,7 +258,7 @@ impl App {
             }
             CommitTarget::RevertFile(i) => {
                 if let Some(path) = self.commit_entry(i).map(|e| e.path.clone()) {
-                    self.confirm_rollback(vec![path]);
+                    self.confirm_commit_rollback(vec![path]);
                 }
             }
             CommitTarget::StageFile(i, on) => {

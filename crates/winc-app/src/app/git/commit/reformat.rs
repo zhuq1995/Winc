@@ -12,6 +12,10 @@ use winc_editor::git::Change;
 use super::*;
 
 impl App {
+    /// `doc` 有尚未写完的保存或格式化：格式化之前要等它。
+    fn pending_git_save(&self, doc: &winc_editor::Document) -> bool {
+        doc.is_dirty() || self.saving(doc.id) || self.format.saving_document(doc.id)
+    }
     /// 提交前格式化：开着、这次还没整理过时在后台整理要提交的文件，返回 `true`，提交等整理完
     /// 再继续（[`App::reformatted`]）。整理过一次后放行这一次提交。
     pub(super) fn reformat_first(&mut self, status: Option<&Status>) -> bool {

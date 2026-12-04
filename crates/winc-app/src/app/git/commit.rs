@@ -11,7 +11,7 @@ mod compose;
 mod ignore;
 mod reformat;
 pub(in crate::app) use actions::COMMITTED_SHOWN;
-pub use actions::Rollback;
+pub use actions::RollbackTo;
 pub(crate) use actions::{PUSH_PREVIEW, PushIntent, SyncState};
 pub(crate) use compose::{AUTHOR_COMMITS, OWN_MESSAGES};
 pub use ignore::IgnoreKind;
@@ -32,6 +32,7 @@ mod state;
 
 use picks::Skip;
 use staging::StageJob;
+use state::IndexText;
 pub(crate) use state::{CommitScope, stages_by_hunk};
 
 use std::borrow::Cow;
@@ -209,18 +210,16 @@ impl CommitGroup {
 
     /// `entry` 是否属于这一组；`staging` 表示是否在暂存区视图中。
     ///
-    /// 暂存区视图中「更改」一组只含有未暂存改动的文件，全部暂存的文件只在「已暂存的更改」中；
-    /// 勾选式下没有「已暂存的更改」，已跟踪文件的改动都在「更改」中。
+    /// 暂存区视图中「更改」一组含未暂存改动的文件（包括未跟踪的文件），全部暂存的文件只在
+    /// 「已暂存的更改」中；勾选式下没有「已暂存的更改」，已跟踪文件的改动都在「更改」中。
     pub fn holds(self, entry: &Entry, staging: bool) -> bool {
         let plain = !entry.conflicted();
         match self {
             CommitGroup::Conflicts => entry.conflicted(),
             CommitGroup::Staged => staging && plain && entry.staged.is_some(),
-            CommitGroup::Changes if staging => {
-                plain && !entry.untracked() && entry.unstaged.is_some()
-            }
+            CommitGroup::Changes if staging => plain && entry.unstaged.is_some(),
             CommitGroup::Changes => plain && !entry.untracked(),
-            CommitGroup::Untracked => plain && entry.untracked(),
+            CommitGroup::Untracked => !staging && plain && entry.untracked(),
         }
     }
 }
@@ -291,10 +290,13 @@ fn commit_row_labels_use_forward_slashes() {
 #[derive(Debug, Default)]
 pub(crate) struct CommitRows {
     rows: Vec<CommitRow>,
-    group_rows: Vec<(usize, CommitGroup)>,
     /// 各组、各目录下面的文件（`Status::entries` 的下标）：一组、一个目录（收起的也算）下面的
     /// 文件在这里连成一段，它里面的目录是其中的一小段。
     members: Vec<usize>,
+    /// 各组标题行的行号和组，按行的顺序。
+    heads: Vec<(usize, CommitGroup)>,
+    /// 每个文件在各组里的行号，按 `Status::entries` 的下标排；所在的组或目录收起时为 `None`。
+    file_rows: Vec<[Option<usize>; CommitGroup::COUNT]>,
     /// 每组的文件在 `members` 里的那一段（下标是 `CommitGroup as usize`）。
     groups: [Range<usize>; CommitGroup::COUNT],
     /// 列表里每个目录行的文件在 `members` 里的那一段：下标同上，键是相对仓库根目录的目录。
@@ -309,13 +311,23 @@ pub(crate) struct CommitRows {
 type MemberStates = (u64, HashMap<(usize, usize), Option<bool>>);
 
 impl CommitRows {
+    /// 列表里的全部文件：（所在的组，`Status::entries` 的下标），按组的顺序、组内按列表中的
+    /// 顺序；收起的组和目录里的文件也在内。两组都有内容的文件出现两次。
+    #[allow(dead_code)]
+    pub(crate) fn files(&self) -> impl Iterator<Item = (CommitGroup, usize)> + '_ {
+        CommitGroup::ALL.into_iter().flat_map(move |group| {
+            let range = self.groups[group.index()].clone();
+            self.members[range].iter().map(move |&index| (group, index))
+        })
+    }
+
     /// 返回第 `row` 行所在的组：该行或它之前最近的组标题行；没有这一行时为 `None`。
     pub fn group_of(&self, row: usize) -> Option<CommitGroup> {
-        self.rows.get(row)?;
-        self.group_rows
-            .iter()
-            .rev()
-            .find_map(|&(start, group)| (start <= row).then_some(group))
+        if row >= self.rows.len() {
+            return None;
+        }
+        let at = self.heads.partition_point(|&(head, _)| head <= row);
+        at.checked_sub(1).map(|i| self.heads[i].1)
     }
 
     /// 组 `group` 里的文件（`Status::entries` 的下标）。
@@ -356,14 +368,22 @@ impl CommitRows {
             .or_insert_with(compute)
     }
 
+    /// 排组 `group` 的标题行。
+    fn push_group(&mut self, group: CommitGroup) {
+        self.heads.push((self.rows.len(), group));
+        self.rows.push(CommitRow::Group(group));
+    }
+
     /// 排下一层已经排好序的文件 `files`（下标、相对路径）：每个一行，深 `depth` 层。
-    fn push_files(&mut self, files: &[(usize, &Path)], depth: usize) {
+    fn push_files(&mut self, files: &[(usize, &Path)], group: CommitGroup, depth: usize) {
         self.members.extend(files.iter().map(|&(index, _)| index));
-        self.rows.extend(
-            files
-                .iter()
-                .map(|&(index, _)| CommitRow::File { index, depth }),
-        );
+        for &(index, _) in files {
+            if self.file_rows.len() <= index {
+                self.file_rows.resize(index + 1, [None; CommitGroup::COUNT]);
+            }
+            self.file_rows[index][group.index()] = Some(self.rows.len());
+            self.rows.push(CommitRow::File { index, depth });
+        }
     }
 }
 
@@ -673,7 +693,6 @@ pub(crate) struct CommitParts {
 pub(crate) struct CommitRequest {
     sync: Option<bool>,
     confirmed: bool,
-    stage_all: bool,
 }
 
 /// 后台交回来的结果。
@@ -690,12 +709,14 @@ enum Outcome {
     Last(Option<LastCommit>, PathBuf),
     /// 撤销上一次提交完成：成功或失败的原因、撤销的提交、在哪个仓库里撤销的。
     Undone(Result<(), String>, LastCommit, PathBuf),
-    /// 回滚完成：文件数或错误、仓库、需要在界面线程移到废纸篓的文件及暂存版本。
-    RolledBack(Result<usize, String>, PathBuf, Option<(Vec<PathBuf>, u64)>),
+    /// 回滚完成：文件数或错误、仓库。
+    RolledBack(Result<usize, String>, PathBuf),
     /// 取回了一条储藏（提交号、名字）改动的文件。
     StashFiles(String, String, stash::StashFiles),
     /// 写入暂存区的一步操作完成，或者失败的原因；在哪个仓库里进行的。
     Staged(Result<(), String>, PathBuf),
+    /// 读到了打开着差异的文件在暂存区中的内容：仓库、路径、读取时的暂存区版本、内容。
+    IndexText(PathBuf, PathBuf, u64, Option<String>),
     /// 提交前检查完了新增的内容：其中 TODO、FIXME 的处数，在哪个仓库里检查的。
     TodoChecked(usize, PathBuf),
     /// 提交前的格式化做完了：改动了几个文件，在哪个仓库里进行的。
@@ -827,6 +848,8 @@ pub(crate) struct CommitState {
     pub(crate) no_verify: bool,
     /// 正在读取的状态开始于最近一次暂存的操作之前：读到后不采用。
     status_outdated: bool,
+    /// 打开着差异的文件在暂存区中的内容。
+    index: HashMap<PathBuf, IndexText>,
     /// 暂存区每被界面改动一次加 1：已打开的差异据此重新比较。
     pub(crate) index_version: u64,
     /// 这次合并（拣选、还原）的提交信息草稿已经填进去过了：用户清空以后不再填。
@@ -1008,6 +1031,7 @@ impl Default for CommitState {
             commit_queued: None,
             no_verify: false,
             status_outdated: false,
+            index: HashMap::new(),
             index_version: 0,
             prefilled: false,
             collapsed: [false; CommitGroup::COUNT],

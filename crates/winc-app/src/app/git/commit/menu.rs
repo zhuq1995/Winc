@@ -253,7 +253,7 @@ impl App {
             }
             MenuCommand::CommitDiscardAll => {
                 let paths = self.discard_entries().map(|e| e.path.clone()).collect();
-                self.confirm_rollback(paths);
+                self.confirm_commit_rollback(paths);
             }
             MenuCommand::LogNewTag => {
                 let oid = self.git.status.as_ref().and_then(|s| s.oid.clone());
@@ -347,7 +347,7 @@ impl App {
             }
             MenuCommand::GitRollbackFile => {
                 if matches!(group, CommitGroup::Changes | CommitGroup::Untracked) {
-                    self.confirm_rollback(paths);
+                    self.confirm_commit_rollback(paths);
                 }
             }
             MenuCommand::GitShowDiff if !batch => {
@@ -385,7 +385,7 @@ impl App {
                     }
                     self.focus = Focus::Editor;
                 }
-                MenuCommand::GitRollbackFile => self.confirm_rollback(paths),
+                MenuCommand::GitRollbackFile => self.confirm_commit_rollback(paths),
                 MenuCommand::GitStashFiles => self.ask_stash_files(paths),
                 MenuCommand::CommitCheck(on) => self.set_commit_checked(&paths, on),
                 MenuCommand::CopyPath => self.copy_paths(&paths, false),
@@ -409,7 +409,7 @@ impl App {
                     self.focus = Focus::Editor;
                 }
             }
-            MenuCommand::GitRollbackFile => self.confirm_rollback(vec![path]),
+            MenuCommand::GitRollbackFile => self.confirm_commit_rollback(vec![path]),
             MenuCommand::GitStashFiles => self.ask_stash_files(vec![path]),
             MenuCommand::CommitCheck(on) => self.set_commit_checked(&[path], on),
             MenuCommand::GitIgnore(kind) => self.git_ignore(&path, kind),

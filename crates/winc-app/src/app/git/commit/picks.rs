@@ -240,7 +240,6 @@ fn partial_content(
     use winc_core::diff::{hunk_key, line_hunks, lines, pick_changes};
     let name = winc_editor::display_name(path).into_owned();
     let head = git.head_content(root, path, &Cancel::default())?;
-    git.check_partial_path(root, path)?;
     let disk = winc_backend::fs::read(path)
         .map_err(|e| t!("git-read-file-failed", name = &name, error = e.to_string()))?;
     let texts = (

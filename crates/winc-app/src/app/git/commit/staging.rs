@@ -13,8 +13,6 @@ use crate::app::input::context_menu::MenuEntry;
 pub(super) enum StageJob {
     /// 把这些文件的当前状态加入暂存区。
     Add(Vec<PathBuf>),
-    /// 确认空索引提交后暂存整个仓库。
-    AddAll,
     /// 把这些文件移出暂存区。
     Remove(Vec<PathBuf>),
     /// 暂存（`on` 为真）或取消暂存文件 `path` 的一段改动 `hunk`，或者其中的一行 `line`。
@@ -35,59 +33,29 @@ impl App {
     ///
     /// 已经处于该状态的文件跳过；仍有冲突标记的文件不暂存，否则 `git` 将其视为已解决。
     pub(in crate::app) fn stage_paths(&mut self, paths: &[PathBuf], on: bool) {
-        if self.git.commit.busy || self.git.branch.running.is_some() {
-            return;
-        }
-        let Some(status) = self.git.status.as_ref() else {
+        let Some(status) = self.git.status.as_mut() else {
             return;
         };
         let mut touched = Vec::new();
-        let mut updates = Vec::new();
         let mut unresolved = 0;
-        for (i, entry) in status
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| paths.contains(&e.path))
-        {
-            let dirty = on && self.stage_buffer(&entry.path);
-            let mut next = entry.clone();
-            if dirty && !entry.conflicted() {
-                next.unstaged.get_or_insert(Change::Modified);
-            }
-            if on
-                && next.unstaged.is_some()
-                && entry.conflicted()
-                && status.unresolved.contains(&entry.path)
-            {
+        // 暂存整个目录、全部暂存时路径成千上万：按集合查找，不逐条比较。
+        let wanted: HashSet<&PathBuf> = paths.iter().collect();
+        for entry in (status.entries.iter_mut()).filter(|e| wanted.contains(&e.path)) {
+            let pending = on && entry.unstaged.is_some();
+            if pending && entry.conflicted() && status.unresolved.contains(&entry.path) {
                 unresolved += 1;
                 continue;
             }
-            let before = touched.len();
-            flip_staged(&mut next, on, &mut touched);
-            if touched.len() != before {
-                updates.push((i, next));
-            }
-        }
-        if on {
-            for path in paths {
-                if !status.entries.iter().any(|e| e.path == *path) && self.stage_buffer(path) {
-                    touched.push(path.clone());
-                }
-            }
+            flip_staged(entry, on, &mut touched);
         }
         if unresolved > 0 {
             self.flash(t!("git-commit-unresolved-conflicts", count = unresolved));
         }
-        if touched.is_empty() || on && !self.save_dirty_documents(&touched) {
+        if touched.is_empty() {
             return;
         }
-        if let Some(status) = self.git.status.as_mut() {
-            for (i, next) in updates {
-                if let Some(entry) = status.entries.get_mut(i).filter(|e| e.path == next.path) {
-                    *entry = next;
-                }
-            }
+        for path in &touched {
+            self.git.commit.index.remove(path);
         }
         self.git.changes.index_changed(touched.iter().cloned());
         let job = if on {
@@ -110,9 +78,6 @@ impl App {
         (hunk, line): (LineHunk, Option<StageLine>),
         on: bool,
     ) {
-        if self.git.commit.busy || self.git.branch.running.is_some() {
-            return;
-        }
         let [head, index, work] = texts;
         let next = if on {
             stage(head, index, work, &hunk, line)
@@ -142,8 +107,10 @@ impl App {
             (true, false) => Some(Change::Modified),
             (false, false) => None,
         };
+        self.git
+            .commit
+            .set_index_text(entry.path.clone(), Some(next));
         let path = entry.path.clone();
-        self.git.changes.index_changed([path.clone()]);
         self.push_staging(StageJob::Part {
             path,
             hunk,
@@ -161,8 +128,9 @@ impl App {
     ///
     /// 两种方式的记录互不相通：切换后勾选回到默认，暂存区中已有的内容不变。
     pub(in crate::app) fn apply_staging_view(&mut self) {
-        let on = self.config.git_staging_area != Some(false);
+        let on = self.config.git_staging_area == Some(true);
         self.git.commit.set_staging(on);
+        self.sync_index_texts();
         // 没有选过「显示全部仓库」时它随样式开关：换到列出其他仓库的样式后读它们的状态。
         if self.commit_shows_others() {
             self.git_read_summaries();
@@ -171,18 +139,17 @@ impl App {
         self.request_redraw();
     }
 
-    /// 暂存全部已跟踪文件的更改（`on` 为真），或者把暂存区中的全部内容移出暂存区。
+    /// 暂存（`on` 为真）或取消暂存全部更改。
     ///
-    /// 未跟踪的文件不随「暂存全部」加入：它们只在逐个勾选后进入暂存区。
+    /// 暂存时，暂存区视图中为「更改」的全部文件，勾选式下不含未跟踪的文件。
     pub(in crate::app) fn stage_all(&mut self, on: bool) {
+        let staging = self.git.commit.staging();
         let entries = self.git.status.iter().flat_map(|s| &s.entries);
         let paths: Vec<PathBuf> = entries
-            .filter(|e| {
-                if on {
-                    !e.untracked() && e.staged != Some(Change::Deleted)
-                } else {
-                    e.staged.is_some()
-                }
+            .filter(|e| match (on, staging) {
+                (true, true) => CommitGroup::Changes.holds(e, true),
+                (true, false) => !e.untracked(),
+                (false, _) => e.staged.is_some(),
             })
             .map(|e| e.path.clone())
             .collect();
@@ -197,7 +164,7 @@ impl App {
         });
         let changed = |path: &PathBuf| {
             let mut entries = self.git.status.iter().flat_map(|s| &s.entries);
-            entries.any(|e| e.path == *path && e.unstaged.is_some()) || self.stage_buffer(path)
+            entries.any(|e| e.path == *path && e.unstaged.is_some())
         };
         match path.filter(changed) {
             Some(path) => self.stage_paths(&[path], true),
@@ -205,68 +172,29 @@ impl App {
         }
     }
 
-    fn stage_buffer(&self, path: &Path) -> bool {
-        self.git
-            .root
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root))
-            && !self.git.is_ignored(path)
-            && self
-                .git_document(path)
-                .is_some_and(|doc| self.pending_git_save(doc))
-            && path.parent().is_some_and(|parent| {
-                winc_editor::git::find_root(parent).as_ref() == self.git.root.as_ref()
-            })
-    }
-
-    pub(super) fn pending_git_save(&self, doc: &winc_editor::Document) -> bool {
-        doc.is_dirty() || self.saving(doc.id) || self.format.saving_document(doc.id)
-    }
-
     /// 返回文件树、标签的右键菜单中针对文件 `path` 的更改的几项：回滚，暂存区视图中另有暂存、
     /// 取消暂存。
     ///
-    /// 该文件没有更改时为空；已全部暂存的文件没有「暂存」，没有暂存内容的文件没有「取消暂存」。
+    /// 该文件没有更改时为空；没有暂存内容的文件没有「取消暂存」，已全部暂存的文件没有「暂存」，
+    /// 暂存区视图中也没有「回滚」（只放弃未暂存的更改）。
     pub(in crate::app) fn git_change_items(&self, path: &Path) -> Vec<MenuEntry> {
-        let mut entries = self
-            .git
-            .status
-            .iter()
-            .flat_map(|s| &s.entries)
-            .filter(|e| e.path == path)
-            .peekable();
-        if !self.git.commit.staging() {
-            return if entries.peek().is_some() {
-                vec![MenuEntry::Item(MenuCommand::GitRollbackFile, true)]
-            } else {
-                Vec::new()
-            };
-        }
-        let (mut stage, mut unstage, mut rollback) = (self.stage_buffer(path), false, false);
-        for e in entries {
-            stage |= e.unstaged.is_some();
-            unstage |= CommitGroup::Staged.holds(e, true);
-            rollback |= e.unstaged.is_some() && !e.conflicted();
-        }
+        let mut entries = self.git.status.iter().flat_map(|s| &s.entries);
+        let Some(entry) = entries.find(|e| e.path == path) else {
+            return Vec::new();
+        };
         let mut items = Vec::new();
-        if stage {
+        // 暂存与取消暂存只在暂存区视图中提供：勾选式下界面上没有暂存区。
+        let staging = self.git.commit.staging();
+        if staging && entry.unstaged.is_some() {
             items.push(MenuEntry::Item(MenuCommand::CommitCheck(true), true));
         }
-        if unstage {
+        if staging && self.git.commit.checked(entry) {
             items.push(MenuEntry::Item(MenuCommand::CommitCheck(false), true));
         }
-        if rollback {
-            items.push(MenuEntry::Item(
-                MenuCommand::GitRollbackFile,
-                !self.rollback_busy(),
-            ));
+        if !staging || entry.unstaged.is_some() {
+            items.push(MenuEntry::Item(MenuCommand::GitRollbackFile, true));
         }
         items
-    }
-
-    pub(super) fn stage_for_commit(&mut self, request: CommitRequest) {
-        self.git.commit.commit_queued = Some(request);
-        self.push_staging(StageJob::AddAll);
     }
 
     /// 把 `job` 排到写入暂存区的队列末尾并开始执行；相邻的同类文件操作合并为一步。
@@ -298,7 +226,6 @@ impl App {
         self.run_git_job(move |git, root| {
             let result = git.and_then(|git| match job {
                 StageJob::Add(paths) => git.stage(root, &paths).map(drop),
-                StageJob::AddAll => git.stage_all_if_empty(root),
                 StageJob::Remove(paths) => git.unstage(root, &paths),
                 StageJob::Part {
                     path,
@@ -321,6 +248,7 @@ impl App {
             // 界面已按成功的结果显示：放弃其余的操作，按仓库的实际状态重新显示。
             self.git.commit.staging_queue.clear();
             self.git.commit.commit_queued = None;
+            self.git.commit.index.clear();
             self.notify(t!("git-stage-failed", error = e));
         }
         if !self.git.commit.staging_queue.is_empty() {
@@ -330,6 +258,58 @@ impl App {
         self.git_refresh();
         if let Some(request) = self.git.commit.commit_queued.take() {
             self.git_commit_request(request);
+        }
+    }
+
+    /// 读取打开着差异、且暂存区中有内容的文件在暂存区中的内容；其余文件的记录释放。
+    ///
+    /// 差异标签据此显示各段改动的暂存状态。暂存的操作尚未写完时不读取，写完后会再次调用。
+    pub(in crate::app) fn sync_index_texts(&mut self) {
+        if self.git.commit.staging_active() || !self.git.commit.staging() {
+            return;
+        }
+        let staged = |path: &Path| {
+            let mut entries = self.git.status.iter().flat_map(|s| &s.entries);
+            entries.any(|e| e.path == path && e.staged.is_some() && stages_by_hunk(e))
+        };
+        let wanted: Vec<PathBuf> = (self.editor.documents.iter())
+            .filter_map(|d| d.diff.as_deref()?.repo_path.clone())
+            .filter(|path| staged(path))
+            .collect();
+        self.git
+            .commit
+            .index
+            .retain(|path, _| wanted.contains(path));
+        if wanted.is_empty() {
+            return;
+        }
+        let version = self.git.commit.index_version;
+        let sender = self.git.commit.results.0.clone();
+        self.run_git_job(move |git, root| {
+            let Ok(git) = git else {
+                return;
+            };
+            for path in wanted {
+                let content = git.index_content(root, &path, &Cancel::default());
+                let text = (content.ok().flatten()).and_then(|bytes| String::from_utf8(bytes).ok());
+                let _ = sender.send(Outcome::IndexText(root.to_path_buf(), path, version, text));
+            }
+        });
+    }
+
+    /// 收下后台读到的暂存区内容；读取之后界面又改动过暂存区时不采用。
+    pub(super) fn index_text_arrived(
+        &mut self,
+        root: &Path,
+        path: PathBuf,
+        version: u64,
+        text: Option<String>,
+    ) {
+        let current = self.git.root.as_deref() == Some(root)
+            && version == self.git.commit.index_version
+            && !self.git.commit.staging_active();
+        if current {
+            self.git.commit.set_index_text(path, text);
         }
     }
 }
@@ -386,7 +366,6 @@ fn write_part(
     let name = winc_editor::display_name(path).into_owned();
     let head = git.head_content(root, path, &cancel)?;
     let index = git.index_content(root, path, &cancel)?;
-    git.check_partial_path(root, path)?;
     let disk = winc_backend::fs::read(path)
         .map_err(|e| t!("git-read-file-failed", name = &name, error = e.to_string()))?;
     let fresh = head.is_none();
@@ -406,7 +385,6 @@ fn write_part(
         unstage(&head, &index, &index, hunk, line)
     };
     if fresh && next.is_empty() {
-        git.check_partial_path(root, path)?;
         return git.unstage(root, &[path.to_path_buf()]);
     }
     if next == index {

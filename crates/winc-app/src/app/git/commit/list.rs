@@ -4,6 +4,16 @@ use super::*;
 use crate::app::ScrollTarget;
 use crate::app::git::Compare;
 
+impl CommitRows {
+    /// 返回文件在首选组中的可见行，该组不可见时取第一行。
+    pub(crate) fn file_row(&self, index: usize, preferred: Option<CommitGroup>) -> Option<usize> {
+        let rows = self.file_rows.get(index)?;
+        preferred
+            .and_then(|group| rows[group.index()])
+            .or_else(|| rows.iter().flatten().copied().min())
+    }
+}
+
 impl App {
     /// 提交视图列表现在的各行（见 [`CommitRows`]）。
     ///
@@ -16,6 +26,18 @@ impl App {
             self.git.root.as_deref(),
             self.git.generation,
         )
+    }
+
+    /// 返回窗口纵坐标 `y` 处与状态下标 `index` 对应的文件行。
+    pub(crate) fn commit_file_row_at(&self, y: f32, index: usize) -> Option<usize> {
+        let list = self.commit_parts().list;
+        if y < list.y || y >= list.bottom() || self.current_section_folded() {
+            return None;
+        }
+        let offset = y - list.y + self.commit_block_scroll().round();
+        let row = (offset >= 0.0).then(|| (offset / COMMIT_ROW) as usize)?;
+        matches!(self.commit_rows().get(row), Some(CommitRow::File { index: i, .. }) if *i == index)
+            .then_some(row)
     }
 
     /// 状态里第 `i` 个文件；状态里没有这一项时为 `None`。
@@ -571,7 +593,7 @@ impl App {
         if !self.git.commit.staging()
             || matches!(group, Some(CommitGroup::Changes | CommitGroup::Untracked))
         {
-            self.confirm_rollback(self.commit_selected_paths(group));
+            self.confirm_commit_rollback(self.commit_selected_paths(group));
         }
     }
 

@@ -11,6 +11,7 @@ pub mod merge;
 mod commit;
 mod output;
 mod parse;
+mod pathspec;
 mod proxy;
 mod rebase;
 mod remote;
@@ -28,6 +29,7 @@ mod trust;
 mod worktree;
 
 use parse::*;
+use pathspec::{path_batches, relative_all};
 pub use trust::*;
 pub use worktree::*;
 
@@ -539,37 +541,6 @@ fn require_worktree_root(root: &Path) -> Result<(), String> {
         .ok_or_else(|| winc_i18n::t!("git-not-a-repository").to_owned())
 }
 
-/// 防止队列中的文件路径因同名目录而递归匹配无关文件。嵌套仓库由 Git 作为一个条目处理。
-fn check_index_paths(root: &Path, paths: &[PathBuf]) -> Result<(), String> {
-    require_worktree_root(root)?;
-    let metadata = winc_backend::fs::metadata_many(paths);
-    for (path, meta) in paths.iter().zip(metadata) {
-        let relative = slash_path(root, path)?;
-        match meta {
-            Ok(meta)
-                if relative.is_empty()
-                    || meta.is_dir()
-                        && !winc_backend::fs::is_symlink(path)
-                        && git_dir(path).is_none() =>
-            {
-                let name = path.display().to_string();
-                return Err(winc_i18n::t!("git-stage-directory-changed", name = name));
-            }
-            Ok(_) => {}
-            Err(error) if winc_backend::fs::is_absent(&error) => {}
-            Err(error) => {
-                let name = path.display().to_string();
-                return Err(winc_i18n::t!(
-                    "git-read-file-failed",
-                    name = name,
-                    error = error.to_string()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// 仓库共用的 `git` 目录：工作树（`git worktree`）的 `.git` 文件指向它自己的目录，hooks、
 /// 各工作树的记录（`worktrees/`）在那里的 `commondir` 所指的目录里。
 fn git_common_dir(root: &Path) -> Option<PathBuf> {
@@ -923,13 +894,17 @@ impl Git {
     ///
     /// 同 [`Git::operate`]。
     pub fn stage(&self, root: &Path, paths: &[PathBuf]) -> Result<String, String> {
-        check_index_paths(root, paths)?;
+        require_worktree_root(root)?;
         if paths.is_empty() {
             return Ok(String::new());
         }
-        let mut args: Vec<OsString> = ["add", "--all", "--"].map(OsString::from).into();
-        args.extend(relative_all(root, paths));
-        self.operate(root, &args)
+        let mut said = String::new();
+        for batch in path_batches(root, paths) {
+            let mut args: Vec<OsString> = ["add", "--all", "--"].map(OsString::from).into();
+            args.extend(batch);
+            said = self.operate(root, &args)?;
+        }
+        Ok(said)
     }
 
     /// 储藏 `paths` 的改动（含未跟踪的文件），其余的改动留在工作区和暂存区；`message` 是储藏的
@@ -1384,26 +1359,6 @@ fn mode_from_test(code: Option<i32>) -> Option<&'static str> {
         Some(1) => Some("100644"),
         _ => None,
     }
-}
-
-/// 返回 `paths` 对应的 `git` 路径参数（用于 `--` 之后）：位于 `root` 之下的路径换算为相对路径，
-/// 各段以 `/` 连接（[`slashed`]）。
-///
-/// 每个都加上 `:(literal)`，按字面匹配：`app/[slug]/page.tsx` 里的 `[`、`*`、`?` 不当通配符，
-/// 回滚、提交时不会连带改动名字碰巧匹配上的其他文件。不用 `GIT_LITERAL_PATHSPECS`：
-/// `git stash push -u` 自己也要用路径匹配，开启它以后不再收录未跟踪的文件。
-fn relative_all<'a>(
-    root: &'a Path,
-    paths: &'a [PathBuf],
-) -> impl Iterator<Item = std::ffi::OsString> + 'a {
-    paths.iter().map(move |p| {
-        let mut spec = std::ffi::OsString::from(":(literal)");
-        match p.strip_prefix(root) {
-            Ok(relative) => spec.push(slashed(relative)),
-            Err(_) => spec.push(p),
-        }
-        spec
-    })
 }
 
 /// [`scan_repositories`] 最多查看的目录项数（个）：在后台运行，比 [`SCAN_ENTRIES`] 宽松，又不至于

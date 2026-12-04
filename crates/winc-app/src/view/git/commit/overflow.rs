@@ -22,17 +22,22 @@ pub(in crate::view) fn commit_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
             | CommitTarget::DirStage(r, _)
             | CommitTarget::Sticky(r, _),
         ) => r,
-        // 鼠标移到跟在全名后面的按钮上时，仍保持全名显示。
+        // 鼠标移到跟在全名后面的按钮上时，仍保持全名显示。同一文件在两组各有一行时按所在组取。
+        Hover::Commit(CommitTarget::FileIn(f, group)) => rows.file_row(f, Some(group))?,
         Hover::Commit(
             CommitTarget::File(f)
-            | CommitTarget::FileIn(f, _)
             | CommitTarget::Check(f)
             | CommitTarget::OpenFile(f)
-            | CommitTarget::RevertFile(f)
-            | CommitTarget::StageFile(f, _),
-        ) => rows
-            .iter()
-            .position(|r| matches!(r, CommitRow::File { index, .. } if *index == f))?,
+            | CommitTarget::RevertFile(f),
+        ) => rows.file_row(f, None)?,
+        Hover::Commit(CommitTarget::StageFile(f, on)) => {
+            let group = app.git.commit.staging().then_some(if on {
+                CommitGroup::Changes
+            } else {
+                CommitGroup::Staged
+            });
+            rows.file_row(f, group)?
+        }
         _ => return None,
     };
     if app
