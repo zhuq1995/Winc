@@ -126,3 +126,11 @@ A 类文件面：909 次改动、去重 500 个文件、命中窗口层 0 个、
 | E 类的打包与 CI | `.github/workflows/ci.yml` 保持删除，发布渠道为上游自有 |
 | 上游「信任仓库」设置（`e14fc401`、`1766bfbb`） | 依赖 B 类通知栈；WP1 用 `notify_with` 的出错误提示替代 |
 | 删除后遗留缺口 | 无空索引暂存全部确认、无符号链接/路径边界拦截、暂存前不保存缓冲、默认关闭暂存区 |
+
+## 8 阶段 1 执行结果
+
+- 分支 `feat/upstream-02145-staging` 完成 WP1 暂存改接、WP3 许可证与 1.9–1.11 收尾，提交 `aa83ec98`；`dev` 以快进合并该提交，再合并远端新增的 `ac37f9dd`（macOS 关窗提示）得 `c4a5bccd`，已推送 `origin/dev`。
+- 门禁：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --no-fail-fast` 通过，1966 passed / 0 failed。
+- 测试数较 `target/baseline/test.log` 少 27 项，均为被删功能对应测试：25 项 `app::snapshot::directory_staging::*`、2 项 `git::tests` 的路径与符号链接拦截。
+- Windows 实机核对暂存、取消暂存、部分暂存、回滚与提交未执行，留待阶段 2 前的人工检查。
+- 阶段 2–4（A 类 96 条与语法 DFA）未开始，任务保持 `in_progress`。

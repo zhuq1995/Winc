@@ -70,3 +70,31 @@ GUI 行为只在测试层覆盖，未实机启动。以下需要手工过一遍�
 ### Status
 
 [OK] **Completed**
+
+## 2026-12-04 上游 0.2.145 阶段 1：暂存子系统改接与许可证
+
+任务 `11-30-sync-upstream-02145` 的阶段 1 收尾：暂存、取消暂存与回滚改用上游实现，
+删除 fork 的目录批量暂存与「暂存全部并提交」，许可证切到 GPL-3.0-or-later。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `aa83ec98` | feat(upstream): 暂存子系统改接上游 v0.2.145 并切换 GPL-3.0 |
+| `c4a5bccd` | Merge remote-tracking branch 'origin/dev' into dev |
+
+### 结果
+
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --no-fail-fast` 通过；1966 passed / 0 failed。
+- 较 `target/baseline/test.log` 少 27 项，全部是被删功能的测试：25 项 `app::snapshot::directory_staging::*`、2 项 `git::tests` 的目录替换与符号链接拦截。
+- `LICENSE` 换 GPL-3.0 全文，`VERSION` 0.2.145，设置页 About 增加许可证页脚与双语文案。
+- 重写 `.trellis/spec/backend/git-staging.md`，更新 `.agents/skills/winc-merge-upstream/references/fork-features.md` 的 F09–F12。
+- `origin/dev` 推送前多出 `ac37f9dd`（macOS 关窗提示），合并后一起推送。
+
+### 未验证
+
+Windows 实机未启动：暂存、取消暂存、部分暂存、回滚未暂存、提交按钮文案与许可证页脚需要手工过一遍。
+
+### Status
+
+[OK] **阶段 1 完成**（任务其余阶段未开始）
