@@ -1,0 +1,234 @@
+0 3 98710198659dead8d4b13a994c2aeb30a3b59f4d feat: add numeric and Chinese slash command shortcuts
+0 1 276f573941e5e65f8e4b93eac3cbaa88393f6fa3 docs: match the slash command comments to the triggers and aliases
+2 22 52ab2ae9a150c1b4ac4fa83f685541eb0658ec29 feat: add shortcut and filters to Copy as Prompt
+0 2 b8cdc2decd111598d44888725b297b88b4ff492e fix: align prompt copy result visibility
+1 2 2bafa66f004b1da223adda3617d4bfc06824e3f8 test: fix Copy as Prompt CI regressions
+0 15 c6d989a57151b4a4ec03b1ed6bbfcb0a50ba4e27 refactor: reuse workspace ignore rules when copying folders as prompts
+0 1 f340b6d721bb926e3fcbe91399b26ff79cd3e434 fix: use current notice API in prompt copy test
+2 3 459c1ca5903bb86012770681b4acdb3db6993831 feat: open files from SSH terminal
+0 2 55ce1b693e8eba1e36ee6f0ba140971709d8badd refactor: share the curly underline drawing
+8 23 bfdf06f170fb1a374a41a08e572627befe84c09d feat: manage language server sessions in the app
+0 11 45aaf4fda77c793fe85d91ab4c5293eab9542671 feat: offer language servers with a memory estimate
+5 21 664781db9b4dafcaf708abdaca126ecc0efd0100 feat: draw and navigate language server diagnostics
+0 8 b8c23afec83f7102f10545b584263f9577ec074e feat: list language server problems
+2 11 cce8a2522b5a1f99412f485432cb042892d36205 feat: add a language services settings page
+1 1 3656f37d884fdc8c368bf4b748bff3b69c2f4c1f test: cover language servers with a fake server and snapshots
+1 1 060b79c23b5edd15decc68701054b726946183d9 refactor: move input method handling into its own module
+7 21 f075809080cc7243bbc4f33a28d5a199efc6b62f feat: apply language server edits, code actions and formatting
+1 7 384aa2128cd7110b1971b9e139bc037c7b1d35ee feat: navigate language server definitions and references
+2 17 87d62f2f5bf8cf0518f27e277aa45497653f42f0 feat: show language server hover and signature help
+1 15 59b0c8ed177851d4e9cd1acbadf609ebbb09fbaf feat: complete code from language servers
+5 19 4e603c957deb041e05117fbc7037c09aac777932 feat: rename symbols with language servers
+1 6 866b6e0c499b63a9ee98b94fdc6b80e6dc2d793e feat: highlight code with language server semantic tokens
+3 5 f01098d90761e85ce8a67d355d562e459f9b3910 feat: use language server document symbols
+0 1 36722b8b63ff628dc1a40546cbab5fdc6897698d feat: place the language server offer buttons on both sides
+1 3 a7e6655bca1befc70d1b4f44698c699b3c0e1565 feat: reopen the language server offer from the status bar
+0 8 5a00e204692bfb5b56711351df49a52a2fdf257f feat: add a setting to start language servers automatically
+6 16 c4e690c6eea73cd62bb1dd95e219ecf22223a97d feat: add language services to the optional modules
+0 2 e00a29f1c630006aa717d541dbddecaaa9ab1076 fix: skip hint diagnostics in problem navigation
+0 4 cf3d9fc84511b8424e5b94061ba3c4008faee667 feat: name the language server in progress labels
+1 3 0beb1370b69f7dd929620cae668b7569e8e8333a perf: reuse the semantic highlight merge buffer across rows
+0 1 b36e482f525eed938fe93747f2a0eaaf65608a27 perf: keep raw semantic tokens only for delta bases
+0 5 2bc55b708e2c16f1c96ba8ec916748081222d425 fix: render markdown in language server hovers
+1 1 16eac5532d1dc1ec7e1f3b0e40dc3e4add902d8e fix: keep line breaks in problem hints
+0 1 21584c91618d90344039061dc827826d167d93ba fix: show completion label details beside the label
+0 2 94f78e74495264187a331cf81aad32cb6728db6e feat: return to the source tab when closing a Markdown link target
+0 4 ab0c8e7e75a4dc977de0f1ca6c9ae2c2141d2fcd refactor: keep Copy as Prompt out of the command palette
+0 3 f205615abb317e6320d635c985b7f1f6eb441ba7 fix: give language services their own settings icon
+0 2 4957a68d06fa4294c1fff28f5604e195a8dfe0dd fix: build language server test helpers only on unix
+0 1 ad119102f365296f742a01a4a5ea38e036122490 fix: hide the language server status before any server lookup
+2 4 47b83ae619157b0e1ff4135f282c907cc945f49e refactor: move SSH terminal open requests into their own module
+3 1 1a981c70c595550a48d0fcf608575e7a5dc48b93 feat: indent the symbols listed by go to symbol
+1 10 b6898bcccd807bb5e5105ba38cf79fafb8f661ce feat: show leading whitespace only
+2 9 6e0003f971cf928c3068b458381afdb6cbba0284 feat: choose which brackets and quotes are paired
+0 1 daad5aae8487e2db1dc1e85c69ca78ef11701bea fix: treat an emptied untitled draft as unchanged
+0 4 91338b4141a7d92ebeb530da7d6d5074502ab2a9 fix: back up unsaved changes when switching folders
+5 2 1c8f34b708138856787eadeebbb780d3346e84b7 feat: open the emoji palette with Control-Command-Space
+4 14 58c156fe853bcd97e276578283cdbccc7527b081 feat: copy changes between files in the comparison view
+2 7 d4d0353d0146eb4c1b681b9e3251370e781acf61 feat: show commit details when hovering the inline blame
+4 7 b8409c30dd99d83f7a2d1818e991cb86a2bfe159 feat: collapse everything in the Git panel at once
+8 3 41cfd45f565f4fa73fcd7dff810b3aec6a192137 feat: filter the Git log by local or remote branches
+3 8 a2de1149b312c70b873e4a9f0f42832b87bf3b20 feat: hide the commit details pane in the Git log
+0 9 d62b25683fe124e92f3b3dcdebc028b5aeec5bdc feat: load more history to reach an unloaded parent or graph line
+4 2 7364a6f07aa66d0d5d61bed1b9b2006c1b5acb21 feat: list child commits in the commit details
+2 8 b54f5000ddd0c3f0ab970b7031c265785efd9d5f feat: open a file or folder in a new window from the file tree
+6 13 d99736743a0ff5f72d762808d3b7404b10ab71bc feat: compare a file with a branch or tag
+1 2 402bc9fc5ee7a0dc0fe389c54687943761910a63 fix: keep terminal focus when toggling the sidebar
+4 28 3ea656c4803db6e72c462a7dc95da60c9bec04b9 refactor: keep the terminal dock state in its own struct
+4 44 c4f603a2cf3737e78f328a1914dc523cbae176d4 feat: show terminals in the bottom and right docks at the same time
+0 3 f2e85d186f92efc7562581c12462fca2005ef28d feat: restore which dock each terminal belongs to
+1 3 8f19016640482fbec57d84268ad77b0a3f30fc30 fix: keep the terminal content in view while the terminal resizes
+1 3 3de0b050e0d8160ce0fb4b0ca26bf97e569f65f8 fix: keep terminal rows when its panel opens again
+1 1 a44dcadf3b4e5ccf0c0d93862dd5cfc5b9c1fb98 fix: harden the language server client and its process control
+0 18 d3993c7e00dd3ce5e59eaf470cbfaac3ee028ccd fix: make language server edits correct and cheap to draw
+2 31 1107136e4edf44af279aba13dc8be4c89b25c898 fix: ask before starting language servers and follow conventions
+3 18 5d1dc8ee6c1d267a5f965c66aa568d702896002f feat: list language servers by language in settings
+5 24 1774cc9ca42b76051ea93c2c1398bcc5ce55ffd1 fix: polish the language server interface
+3 2 d4ec0674d2b3abc7ca8e7cf2282a50f0b580a9ea fix: apply vim configuration and history on startup
+0 2 630484be8d9cd66d61da0fd12544319b72d8a562 fix: choose one language server root per workspace
+3 14 c4ac2ba0199d901154f0181d25d09bb8bb75365c fix: share language servers across windows
+0 19 465b1be5fac8659e488cdb28cc4d9bcfc6ae5f2d fix: remember language server consent per project
+1 1 f710085ccdaf6d1d45d607f62c8b2a301a205980 feat: add Windows ARM64 (aarch64) client build and packaging support
+2 6 ec64fb674ada2825a365aca8b56b257df4d4a4bd feat: adapt outer island corners to system window corner radius
+22 55 a2e301e912a965dfe466eb8eef41ef1d620e7954 feat: refine how language server results are shown and edited
+2 9 56d23addcdf9a434915ade78c37b03eb26b50b57 feat: add editor line-height setting
+1 1 af29bb997eac3dc235bab0eacb791ab3e808dfd4 fix: paste into the terminal find field
+2 5 add2d12c1ef300475e5b27fdaa603ac7976ae8ee fix: keep new paragraphs separate at Markdown preview block boundaries
+0 5 d890954d8c6cdcb1515c2240c4667603dde8aa3e fix: preserve editor shortcuts when binding terminal keys
+0 2 0b7691d43bddc445aed2f2e222fcdb4339939f29 fix: honor double shift in the terminal
+3 0 2db8198ca9af824ab4487eb97beec0b5c28b442e feat: add git clone to the start page
+2 4 bcbfea706b8b53fbae3b1ad7a3a2971300dd7d8a feat: open files and folders with the default app
+0 2 5e1e9afaa5c2df2f34cbb6ec66d8f8e5b6ca6082 test: fix language server tests on Linux and Windows
+1 6 f096aa5e307a5d825c40079cab55a4f0f9bc3ed4 feat: collapse and expand all files in combined diffs
+1 9 018cacf5686bd30daa83af10cffcf873f4eb94ac feat: switch the preview mode with shortcuts
+0 2 b156404cab559cbac6ddfe1591fc3c6330465ec9 fix: wrap the cells of wide Markdown tables
+1 1 9dd4055db677804415f0756f187397be9c7a9b7b fix: keep the Vim caret at the start of table cells in the preview
+0 2 1119653c7baf7d28b528a8a7bcaae73d52e2093d fix: flash Vim yanks in the Markdown preview
+1 2 9987c544bdf14149f7aa7f1eea91fdd8eac7f6d2 fix: keep the preview scroll when clicking a task checkbox
+3 9 6469996796c03f8e00f1db9f331eddf2b081b634 feat: copy the text or URL of a link from the Markdown preview
+2 5 b9aaa234bb7f70a9da5f862a97bbe70728f1cef1 feat: open repository logs from the file tree
+0 3 cfee262280f51b7ee3236d57e7423275a66c0faa fix: bind the preview modes to Shift+Alt on Windows and Linux
+2 10 979ba9f1e93f62166e17d0398842700c53b33e4d refactor: keep the text of a preview link with its hit area
+0 4 22be113bfc4756a5119a8630f6d5919b60ec7390 fix: keep wrapping selections when auto pairing is off
+0 1 c26d6abdf24cb4d8111e069319bf09accc453459 test: compare only fully covered pixels of the name bubble's pointer
+7 3 e1560a6025b05f7eea55d338de4a497035668406 feat: add file tree entries to the local Git exclude file
+1 1 770d9548ff66e165cb2cb139486fd3151ed59554 test: start caret animations in a single frame
+3 7 b4a7d62f787c95b6a48feb4e834936c73f79d149 feat: let users close tabs with a double-click
+0 9 8657e11d75cf6ca61abcb2e00718e63547c069ee feat: make italic code comments configurable
+0 5 0a049bf1f2b77fd7a21f839ed34fde25e3fca5d4 feat: remember syntax languages by unknown extension
+1 0 a72d3ad6d7e1a3ea07561ea81dad38ad42c29280 feat: refer to regex groups with \1 in replacements
+1 2 287a90595d567f6e70c2c7d8a52b77f90053b520 fix: search as soon as input method text is committed in the search di
+0 5 0e1e031d1101dda659bddf35f9f71ecbf36cdb05 refactor: keep the copy commands after the difference navigation
+1 6 66011dd68dc7e055ad58204577c5cf83c0ece552 fix: copy changes between compared files safely
+0 2 82300358fe1ed31101d4cfb130d4567d7baaf5d9 perf: limit syntax lookup to associated file extensions
+0 25 550b5efae4e2df030011f86bd0b01ef2d82804af fix: compare with exact branch refs and simplify Git log helpers
+1 1 8b0a9330e2650de81bd0c40ca07aa5bb92ddc4ee refactor: keep the input bar's purpose with the input bars
+1 1 db4a52997b44b8a9fc56bbc14c143d56b8cf49a7 refactor: move Hover into its own module
+1 2 41a6bb47c5344f572f4331e47af2970b17f6461d refactor: move file diffs out of the Git log module
+0 7 5005adf496ed0e687d5398392ca5088e2e96a8c0 fix: keep terminals on their side when the default position changes
+2 1 ed3a0b96c1ac5b35a099d5288c906b8da18e6301 feat: show the current path in the SSH folder picker
+0 4 42330f7199d6c955a87b292a5d5c4c2ce274e043 fix: show line counts for untracked files in the commit view
+6 20 915edbd407b665e4e04422129fa9ee3c7fd58864 feat: add bracket pair guides
+0 5 041b7bbcb6a3fc75d1f12d0d582ba29cd38354f3 fix: compact folded file headers in combined diffs
+0 3 128d6addbf5592aa9631d1b43ed28495ef3ba9e4 perf: show commit diff totals while file diffs load
+0 3 0553bef9451c0465d8e2547db4a958c28a02dc3a refactor: keep combined diff totals with their source
+0 2 9fd911e1208893428d4dbd2f8ffc151e63b6ae59 refactor: preserve independent combined toolbar changes
+6 18 633d3e3d2c979c160ee9afa96ec3eb06908d2dcb feat: expand the focused split and shrink the others
+19 49 e29eed79f67cb745b6a69c32507b0d25361e6951 test: trim duplicate tests and remove timing and folder races
+0 3 bd9feeaae7f60a27a7b98457cc5e82e46a1e5104 feat: show the Git view when a folder becomes a repository
+0 3 4bb8f441ed22732f19212b3c59f85a1a9671eacd fix: leave the repository when its .git is deleted
+0 14 7ca5817a703d4fd41d300de828222ba2300f9c20 fix: keep bracket pair guides linear and focused
+0 11 b1b9c76515957afc4bf261bbe366d6421283fb8f feat: delete custom themes from appearance settings
+0 2 53fcff7ebe766da0dbe37298c7fbb65308eff3d6 fix: indent the symbol icons with their names
+0 1 4eab7062c319d09ffc5e7abb327ea97b5046c022 fix: validate .git directory and gitdir file during discovery
+0 1 f7f71047e1881a42d20ab4ff4ad20c8b47a187e6 fix: check repositories in one batch without reading .git files
+6 17 af4dad3497754721ba2d2db5d735af4024416459 feat: import VS Code color themes from appearance settings
+0 1 1cd64539cc484452b025901b4d5c68d3562ac266 test: cover keyboard navigation through the theme import action
+2 5 57ad004c58c5d7a048be578584b7dc4e373538d0 fix: keep the import preview read-only and label theme files
+1 3 1ed7332fe7927cd4f77ba40bada039f0ffec5a34 fix: keep the first diff change below the pinned sticky headers
+2 5 a714d8cd4666ef2a78f698c0d86e86bf37aa20e0 fix: fit the SSH connect button to its progress text
+2 4 ef9ed20e0b87bf2044fb8e478b8e6fa4a75cf876 refactor: keep theme controls and file picker types with their owners
+0 1 ffa8fc5bb8be27bd2365239d4d3a508d4623de52 docs: state the basis of the diff jump margin
+2 7 61b7a94655b6bda1488d86cdd87f6be598b0a9fb refactor: share the dialog button width and test the connect button
+3 7 f5727da9463d55206203f72b91234114424b4e35 fix: read window corner radii from the system
+2 2 05694f51ac9c4e0a2460074b978bc1825f3f404c refactor: keep the diff sticky scroll code and tests in their own modu
+0 5 0088bd6dc569c7662f45022a3714da4c97a6af58 test: speed up slow timeout, fuzz, and serial remote tests
+0 3 ce5156e3e137df083eb97658f1edb33b68fc16d2 fix: copy from the terminal find field with the terminal copy key
+1 7 02eb8dcb48b91a1d22541ab7cc233fb4f3fda72e fix: keep Markdown preview paragraphs apart from the next block
+36 188 801a5d360536ed7315811f94e2fafd91f6196680 test: remove low-value presentation tests in winc-app
+0 1 7438a00c9be60863b274e8a333667b2c948fa29e test: tolerate the recording helper when removing dock test folders
+0 5 b3deee58dd0a62fb88d837293792a72bd8483703 test: write language server fixture scripts without a writable handle
+1 7 c9cc43534416cdbc8f3957a47d917213701b86a4 test: reuse template repositories in git snapshot tests
+1 23 fe25d36b92279480a92d98b5f42ae9e32642023c feat: open recent files in the current project
+1 4 90d52e4e14ec4461dad19ebc795ecf21d4f19f64 fix: keep double shift working while a terminal program runs
+1 5 82a424834aa2e5730e7d7a5875e9a9812cece0a2 fix: let terminal keys yield only where they block a new shortcut
+0 6 b411edd2c6a1b5129784a697fa2c27a3a6991db7 fix: restore Windows helpers and gate macOS-only items
+1 1 5ce56b158050534413fa431edc10693f9f40d45a fix: gate Unix-only test helpers on Windows
+1 17 1866e218725d8c2fe5d142ff3b53b93f51a97eca test: reuse fonts, themes, and offscreen renderers in winc-app
+2 2 eeefc2ad367cc1ec5bea4f5eab0a652265b55a88 fix: give the start page clone row its own label
+0 1 d50a1b5e8247a40f0e8c57bb527f52c19e75b22d fix: allow set_readonly(false) in Windows test cleanup
+3 12 16852275a5769468d35fa78d3799f4b9beb1c131 fix: offer default app wherever reveal applies
+0 5 7ece17d0e7e0356ce6c7edb5b0d017614c2dc56e fix: scale the editor line height with the font size
+4 16 affb180c748aa134e500270efa0569a5fcf99055 feat: add insert-block buttons to the markdown preview
+0 2 d369e5e9ddcdd81a331fe6a1b969232caf61cb1b refactor: share the local copy lookup for system actions
+1 1 98269ad73bff7ddef76354093053e979fb748584 fix: open a commit's first diffable file in the git log
+3 13 c4ce876df160375c578b9a902244150111eb8fce feat: show clone progress, allow cancelling and naming the target
+0 7 37fe4af56d16b2396cbed38dec0712ad57040c63 fix: tidy the fold all files button and its tests
+7 11 ef7c443ef37902ad87326c7e259fd8093b642f56 feat: add Reload All from Disk and Restart commands
+0 9 5ea04df1e69875cf023a9c72dc206174a78bafee fix: avoid extra empty blocks after inserting or backspacing paragraph
+3 11 3151dee07d16f099d9b5f78162011fe69875fdbd fix: offer .gitignore and .git/info/exclude alike in every menu
+1 11 f79f24752f889da030d315a3ad196d359f035d18 fix: tell a double-click on the same tab from one on a moved tab
+0 8 233022795ca44d8d681677a1dec2b24af3d68626 fix: keep the italic comments setting consistent with other editor swi
+0 10 6e5d89be6e05b0cb1340ad1afdca2c66b1af3f48 fix: keep extension languages in the config and detection
+0 5 800e8995f65c05880d317e43b5a5549eed464755 refactor: group auto pair settings into brackets and quotes
+0 3 aac0e9319a010ebd0c3da29f5f78263baca920c1 fix: let the SSH picker path edit like any other text
+0 1 07d8298ad7cb72df96455169d9c39ee87397b698 fix: count untracked lines alongside the tracked line counts
+0 2 82d6100be1a0148484dce76d614d4cc19129d274 fix: write SSH picker paths under home with a tilde
+1 10 ac00e8bc8cd8e4c32133159bf17ca0803a793eda fix: simplify the expanded split's click handling and tests
+0 3 ec83f8fd0bd8bfafaf5f46436084e62f489c18c7 fix: decide markdown punctuation widths from the whole paragraph
+0 10 080eed9ae08bf59134bae9fdb242d89416d26b30 fix: harden custom theme deletion and stale reload handling
+0 2 7eb6997684f22cf31dfefcb7be948b1e6ba671da fix: delete spaces before removing a blank paragraph in live preview
+0 2 696dc55be4012b0bad77bb0fff209492f02c4901 fix: delete one space per backspace on blank paragraphs in live previe
+0 2 77670cfa30fb4072c0e153a8710a528037c0ab15 fix: allow unclaimed terminal shortcuts outside terminal focus
+0 6 7db3991dea83ff3623ae6d810992c6287ea98b37 perf: read commit file versions in batches
+0 4 9a7a56e0bd84dc7b6d6e7c9ec8767133058c7f63 fix: scope terminal number keys in the presets instead
+5 0 8d2afb17f630f3d94db763515e5dcfefd232450f fix: set the window icon on X11 so the dock shows one without a deskto
+0 7 0dd9a82c89b73a1a355eb5486e94b8e8d016fa32 fix: address code review findings for insert-block and live backspace
+0 2 a0b1e7a689a94ddcafb5b1bf13f3b4fc55241239 fix: avoid extending selection when jumping with G in lists
+1 1 9eb49dc9a35daec352139440adcc6c9aea8bf141 fix: open breadcrumb menus in file diffs
+3 19 1d5f5baaf213a129d84ad402d3ae2a3f427a8d99 feat: support sorting the file tree by modified time
+1 5 04d71bc8297f3ed63acf9c301cabaf5d396cbd84 fix: keep inline formatting and scroll hover in sync for inserted bloc
+0 2 4b9d4152e295462131411398857c8ca30b082b47 test: check the first diffable file through Enter in the git log
+0 4 373cdc9c7cbdf126d38db36e6778115a36dd4b5a fix: guard pending branch log loads and symlinked repository roots
+0 4 2ab1020188a73dd43f4b860e4297d9b7d2325334 refactor: share the paragraph text across markdown text items
+0 11 880255aaf87ccdf21b8443dffc2e26c38e808659 refactor: search recent files with the quick open scorer
+0 4 732a592305258d86bfb8c502f94c34ecef4a224f fix: clear theme import state on close and guard stale theme reloads
+0 1 05c990c6f56f50ff11b363c7c3568fe9a807be69 fix: navigate to C macro definitions from block calls
+1 26 49cbd0d5f003fe93e11edf4e540752c469e32114 fix: keep inline git blame accessible in narrow windows
+0 2 b8e27e5cc153475690e9d50254c8973a9043c0f2 perf: decode the window icon only on X11
+0 1 10a350734f98681ec6d26a9bbb633d242a59ee31 fix: draw Markdown list markers once while editing
+0 4 ff25b2541eb28d5ac96c09868454056efecaedac feat: add Jai language support with the Jacket toolchain
+0 1 359d77c1602e054f46b3bbd0f7ff1be99f633e77 test: capture the list marker regression on request
+0 6 1a20a5a945f8ad856330c6bee64d2a868a59423c chore: rename markdown drag setting to block handles and clean up help
+0 2 9eff151119023a3549bcb6aafc2875242ab9758d fix: rescan parent dirs and avoid blocking UI thread in modified sort
+0 16 8dc445a39fb8625df312ea4ee989f4f0d21b9b00 feat: search open files in the sidebar when no folder is open
+4 7 3ef7e24be756540eadfd09a7ee79459b0867b6ea fix: choose folders in the app when the portal cannot
+2 7 7d27152bda76a025ee43d1f997a70a5f84bcc4f5 feat: open folders on the remote host from a remote window
+0 9 70d39de245ab7e85747ca4ee4a857eb5373d2121 fix: make the combined diff section buttons respond
+1 5 dd888895bbc650c64ec3644ded97f87447a7b78a fix: close the conflict preview when a double-click opens the file
+2 15 d966bb1cf02fffc71180ed4276112eb3f7792290 feat: move tabs to a new window
+0 3 33dd3f32fd322cdaed18f3006bdcac021c710331 fix: show the worktree location with the platform separator
+10 12 2627dea13fa132ad64c7eb29034ed8d06f942412 feat: search branches when choosing the base of a new branch
+6 9 d0e27b56d6ddccd59953d1f1391a3cca044f9072 feat: drop all stashes from the stash header
+0 1 0a3b26ed37d08ba70d47f6d95c278a92a6c213fb fix: keep the list marker check with the raw display and test both car
+4 7 36dcf82ef1ccd3cc9a7ca78186fd50370a5ae9ad fix: go to definitions and symbols from diffs
+0 1 285d47b9c1885b0819daa01ff3470ab5affa6fb2 test: cover untyped functions as C macro calls
+0 27 c443fe93eaebe21851caae8384be1d2d9dadd5c0 fix: narrow the inline blame fix to fitting the annotation
+0 2 7a7bb26ab3e5fe328d92223517208d276981ec0d feat: smooth mouse wheel scrolling on windows
+0 3 af6c5db98a25bc4baff62f9c3c59209e748f500f refactor: leave the Jacket toolchain to custom tools
+0 9 3f03ff256932113d642179af1cb6a6a3f70a36d9 refactor: reuse list parsing and trim the block insert tests
+0 4 9694911d097eda379f3adf9e1ed249c2d3b3d460 fix: tidy the stash copy and the Git panel tests
+0 5 b4a342fc4b461e9ed35e91cbe2958d3fd058994f fix: remove the black top border on Windows 10
+1 5 85ac588ba8f8436c354a11ebc3dac5e8828ceebf feat: support ranges, offsets, and live scroll preview in go to line
+2 4 e6f0060c056b0c4ce1315796ff931b2aef1bd35e fix: improve terminal link and error location parsing
+5 10 1a2201e4adaed029f776cc57c0a1e426e71ba4b9 feat: expand quick open prefixes and lenient range parsing
+0 5 45a3742698793ef02b1692cbb0eddc681f6400a0 feat: support file line links in editor source and markdown
+0 17 1673e2b3fb33662d3449151b8f262ccbfc411d10 feat: support --goto and preserve target ranges across CLI, URIs, and 
+1 6 29c778257191dd63e2c95449f19e175d59cda189 feat: add sponsorship links
+0 3 d301379b9449a864e7c9ea37f42adc6dc65d9c78 fix: tidy terminal number switching and its tests
+1 2 74573aef81b6ec4bbe2d1d04d20d85372e39d6b9 refactor: glide wheel notches on the shared ease-out curve
+0 4 4ef81fe9b0808a752ac46395f9d7c7d2f7571b4a refactor: keep the window shadow in one place
+0 41 4a5019259866dac80e1e2372fe4b8b4821d43b66 refactor: focus quick jump on positions, ranges and anchors
+1 0 8bf787b72d29b7cac79e5333224bbf4fda6a2a77 test: skip the display link check on screens that do not refresh
+0 3 40e8180af157e99f96ce21117e6d16882519426a fix: keep the format toolbar for modifier and copy keys
+1 1 1d29dee0542547c4312aa343fbea53b33a6bd2e5 fix: mark the current file in the tree with a row background
+3 13 cdf7b267a07fd281da660adc1a2a95928f3a9fea feat: merge three files from the command line
+0 10 db8350c0a145d47bfb392768af47e46fa409227b feat: insert a line above or below the current line
+0 9 0d9eda5b20e86d3b70d196047e16858517805bee feat: open large remote files from a local copy and fetch remote hex v
+0 2 a88d32b7982e4a095349257c6a9cc244e111f1ab fix: close the window with the close tab key on the start page
+0 3 72166fc11920bd3898db0b5b6818085c06db0f22 feat: open an untitled file by double-clicking the empty tab area
+1 3 69d1863407f1f62e8b8d5a61ccbc4e828bb9e53d feat: run the welcome page actions on click
+0 7 4ff679a6cda8bc246745cdd24033a963bd84b12f feat: scroll the find in files preview sideways
+3 19 68403509b5b96b8c516e9130caae7c3f64781444 feat: exclude files from the tree, quick open and search
+7 30 3bcd481ce1f07c719efaeac12a878664cadb2d2a feat: select the Python interpreter for a project
+12 113 da2439ef3365fb16261a9c049323b1495e0ae8b8 fix: address findings from the 0.2.145 review

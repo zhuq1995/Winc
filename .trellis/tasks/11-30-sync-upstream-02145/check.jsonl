@@ -1,0 +1,3 @@
+{"file":".trellis/tasks/11-30-sync-upstream-02145/merge-report.md","reason":"按 §3 删除清单与 §5 验证方案逐项核对"}
+{"file":".trellis/spec/backend/git-staging.md","reason":"暂存/提交契约的回归核对"}
+{"file":".agents/skills/winc-merge-upstream/references/fork-features.md","reason":"F01–F21 逐项核对是否回归"}

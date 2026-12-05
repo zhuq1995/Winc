@@ -1,0 +1,59 @@
+# 执行计划
+
+每步完成后跑该步的门禁；每个阶段末跑全量门禁并提交。实施由主会话完成（本机子代理无法运行 cargo），评审用 `trellis-check`/reviewer 子代理只读核对。
+
+门禁命令：
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace --no-fail-fast
+cargo test -p winc-app -- --list | rg '<测试名>'
+cargo check --target x86_64-unknown-linux-musl -p winc-app --all-targets
+cargo test -p winc-app --lib project_switch_transfers_native_hit_test_updates
+cargo test -p winc-app --lib closing_the_shared_window_
+```
+
+## 阶段 0 准备
+
+- [ ] 0.1 提交本任务产物与两份研究报告到 `dev`；`task.py start 12-05-upstream-base-migration`。
+- [ ] 0.2 `git switch -c feat/upstream-base fcd78edf`；核对 `git status` 干净、`git rev-parse HEAD` = `fcd78edf`。
+- [ ] 0.3 基线提交：`git checkout dev -- .trellis .agents .pi AGENTS.md README.md README.zh-CN.md`；删除 E01/E04/E06/E09 文件；`release/windows/package.ps1`、`release/README.md` 重放 fork 改动；提交「chore: 以 v0.2.441 为基线并恢复 fork 仓库级差异」。
+  - 门禁：`git diff fcd78edf HEAD --stat -- crates` 为空；`git ls-files .trellis .agents .pi | wc -l` 与 dev 一致。
+- [ ] 0.4 基线全量门禁：fmt、clippy、`cargo test --workspace --no-fail-fast`（日志 `target/baseline/test-v02441-base.log`，记录 passed/failed 作为新基线）；musl check。
+  - 上游已知差异：`.cargo/config.toml` 的 `+crt-static` 使 MSVC 测试静态链接；首次全量编译较久，后台运行。
+
+## 阶段 1 非窗口层（依赖少、补丁小）
+
+- [ ] 1.1 winc-editor F12/F17：`crates/winc-editor/src/git.rs` 加 `Entry.is_symlink`；`git/parse.rs` 加 `SYMLINK_MODE` 与解析；`test_util.rs::quiet`、`git/tests/fixtures.rs` autocrlf、各测试 `quiet(...)` 包装。门禁：`cargo test -p winc-editor`。
+- [ ] 1.2 F11：`app/git/commit/state.rs::stages_by_hunk`、`picks.rs` 两处 `is_symlink`、`app/diff.rs` 提示、`git-stage-partial-symlink` 双语、测试 `symbolic_links_have_no_partial_staging_controls`。门禁：`cargo test -p winc-app --lib snapshot::git`。
+- [ ] 1.3 F14：`MenuCommand::LocationCopyName`、位置菜单、`run.rs`、`git-location-copy-name` 双语、`location_menu_copies_the_selected_worktree_name`。门禁：`cargo test -p winc-app --lib location_picker`、`cargo test -p winc-i18n`。
+- [ ] 1.4 F15：`app/editor/format.rs` 作业号（`next_id`、`Running.job`、`Outcome`、`save_id`）、`a_stale_format_result_is_discarded`、snapshot。门禁：`cargo test -p winc-app --lib format`。
+- [ ] 1.5 F09 补充与 F12 补充：提交前后台重读状态、`rollback_busy()`；核对上游 `changes.rs` 的改动检测后决定 `index_changed`；`flip_staged`。门禁：`cargo test -p winc-app --lib snapshot::git::commit`。
+- [ ] 1.6 F17 app 侧：`CommitRow::path_label` 与 `commit_row_labels_use_forward_slashes`、`snapshot/git.rs` autocrlf。门禁：`cargo test -p winc-app --lib commit_row_labels`。
+- [ ] 1.7 阶段门禁 + 提交（每步一个提交）。
+
+## 阶段 2 窗口层
+
+- [ ] 2.1 F01 核心：`lifecycle/window.rs` 的 `Shell`/`take_window`/`put_window`/`take_window_state`/`put_window_state`/`has_window`/`projects_width`；`winc.rs` 的 `Project`、`Shared.projects`、`activate` 交接、`resumed` 只为当前项目建窗、`new_window` 不建窗、`refresh_shared`；`app.rs`/`startup.rs` 字段；`lib.rs` `Opened.projects`；`window/tests.rs` 两个交接测试；`snapshot/windows.rs` 骨架改单窗口。门禁：`cargo check --workspace --all-targets`、`cargo test -p winc-app --lib snapshot::windows`、`window::tests`。
+- [ ] 2.2 F02/F04/F03：`layout.rs`、`theme.rs`、`view.rs`、`view/workspace/projects.rs`、`input/mouse/{regions,target,click,drag}.rs`、`mouse.rs`、`scroll/wheel.rs`、`workspace-projects-start-page`；`snapshot/projects.rs`。门禁：`cargo test -p winc-app --lib snapshot::projects`、`layout::tests`、`winc::tests::project_names`。
+- [ ] 2.3 F06/F07：`closing.rs`（`CloseProject`、`request_close_project`、`defer_close`/`resume_deferred_close`、非 macOS `request_close_window` → `request_quit`）、`winc.rs`（`close_project`、`settle_projects`、`Quitting.active`、`advance_quit`、`ask_to_quit`、`quit_in_progress`）、`events.rs`、`files.rs::Pick::SaveAsClosing`、`format.rs::save_with_notes`、`worktree.rs::confirm_remove_worktree`、`keymap/action.rs`、`cmd-close-project`、`terminal-close-project-confirm-*`；`snapshot/windows.rs` 的关闭/退出用例、`worktree/tests.rs`。门禁：`cargo test -p winc-app --lib closing_`、`cargo test -p winc-app --lib worktrees_are_created_removed_and_pruned`。
+- [ ] 2.4 F08：`restore_folderless_project`、`restore_windows`、`remember_windows`、`exiting` 顺序、`is_blank`/`blank_window`、`session.rs::new_window`；`snapshot/workspace/session.rs`。门禁：`cargo test -p winc-app --lib snapshot::workspace::session`、`folderless_backups_restore_beside_the_last_folder`。
+- [ ] 2.5 F21：`Shell.window_input` 交接、`put_window` 后 `sync_window_input()`；`snapshot/windows/native_input.rs`。门禁：`cargo test -p winc-app --lib project_switch_transfers_native_hit_test_updates`。
+- [ ] 2.6 F16：macOS `hide_window`、交接时终端前台焦点解除；`terminal/tests.rs`、`events/tests.rs`。门禁：`cargo test -p winc-app --lib handoff_and_hiding_clear_terminal_focus`（Windows 只编译）。
+- [ ] 2.7 F05：多目录参数、转发、worktree、外部打开、`MoveToNewWindow` → 新项目；`location_picker.rs::open_folder`。门禁：`cargo test -p winc-app --lib snapshot::windows`。
+- [ ] 2.8 阶段门禁：全量 + F07/F08/F21 原生专项 + musl check + `cargo test -p winc-app -- --list` 核对 F 测试名。
+
+## 阶段 3 收尾
+
+- [ ] 3.1 保留表：F01–F21 每行填新基线实现与检查结果；上游等价项写依据；删除的上游多窗口用例与 fork 测试登记。
+- [ ] 3.2 文档：`fork-features.md`（定位、E 登记、F17/F20 契约、已移植节）、`fork-maintenance.md`、`SKILL.md`、`windows-packaging.md`、`.trellis/spec/backend/window-projects.md`、`git-staging.md`。
+- [ ] 3.3 reviewer 子代理只读评审分支相对 `fcd78edf` 的全部提交。
+- [ ] 3.4 合回：`git switch dev`、`git merge --no-ff feat/upstream-base`，冲突按分支树解决；门禁：`git diff --stat feat/upstream-base dev` 为空、`git merge-base --is-ancestor fcd78edf dev`；合回后再跑一次全量门禁。
+- [ ] 3.5 推送 `dev`、删除试验分支与 `feat/upstream-02441-port`、`feat/upstream-02145-staging`、`merge/upstream-main`；核对远端。
+- [ ] 3.6 11-27、11-30、12-05 的 `implement.md` 记录取代关系后 `task.py archive`；journal；最终报告。
+
+## 回滚点
+
+- 每步一个提交；单步失败在该步内 `git checkout -- <path>` 回退。
+- 阶段失败在 `feat/upstream-base` 上回退到上一阶段末尾；`dev` 在 3.4 前不动。

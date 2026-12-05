@@ -1,0 +1,4 @@
+{"file":".trellis/tasks/12-05-sync-upstream-02441/merge-report.md","reason":"按「上游功能清单」与「验证方案」逐项核对取与不取"}
+{"file":".trellis/tasks/12-05-sync-upstream-02441/fork-preservation.md","reason":"F01–F21 每行的合并后实现与检查结果"}
+{"file":".trellis/spec/backend/window-projects.md","reason":"窗口交接与项目所有权的回归核对"}
+{"file":".agents/skills/winc-merge-upstream/references/fork-features.md","reason":"F01–F21 逐项核对是否回归"}

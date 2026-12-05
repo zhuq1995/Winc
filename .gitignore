@@ -7,3 +7,6 @@ docs/
 .devin/
 .claude/
 .codex/
+# fork：.winc 下只有 run.json 入库，其余为本地运行状态
+.winc/*
+!.winc/run.json
