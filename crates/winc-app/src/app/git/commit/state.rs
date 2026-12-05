@@ -408,7 +408,7 @@ impl CommitState {
             out.rows.push(CommitRow::Dir {
                 group,
                 dir: full.clone(),
-                label: label.to_string_lossy().into_owned(),
+                label: CommitRow::path_label(&label).into_owned(),
                 depth,
             });
             if self.dir_collapsed(group, &full) {

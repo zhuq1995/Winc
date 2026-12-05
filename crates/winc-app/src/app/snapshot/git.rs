@@ -369,7 +369,10 @@ fn build_repo(dir: &Path) -> bool {
             .output()
             .is_ok_and(|o| o.status.success())
     };
-    if !git(&["init", "-q", "-b", "main"]) || !git(&["add", "."]) {
+    if !git(&["init", "-q", "-b", "main"])
+        || !git(&["config", "--local", "core.autocrlf", "false"])
+        || !git(&["add", "."])
+    {
         return false;
     }
     // 仓库自己的配置：winc 提交时不依赖本机的全局身份和签名设置。直接写入配置文件，每个仓库

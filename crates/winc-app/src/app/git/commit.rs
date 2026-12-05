@@ -51,6 +51,7 @@ use state::*;
 pub(crate) use state::{CommitScope, stages_by_hunk};
 pub(in crate::app::git) use state::{NaturalName, only_subdir};
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -242,6 +243,16 @@ pub enum CommitRow {
 
 impl CommitRow {
     /// 这一行在树里的层级：组是 0，组下面第一层（目录、文件）是 1，依此类推。
+    /// 提交列表中相对路径各级用 / 分隔，保留文件名中的字符。
+    pub(crate) fn path_label(path: &Path) -> Cow<'_, str> {
+        let label = path.to_string_lossy();
+        if cfg!(windows) && label.contains('\\') {
+            label.replace('\\', "/").into()
+        } else {
+            label
+        }
+    }
+
     ///
     /// 固定在列表顶部的行按它排：第 n 层固定在顶部往下第 n 行。
     pub fn level(&self) -> usize {
@@ -255,6 +266,17 @@ impl CommitRow {
     fn is_container(&self) -> bool {
         !matches!(self, CommitRow::File { .. })
     }
+}
+
+#[test]
+fn commit_row_labels_use_forward_slashes() {
+    let dir = Path::new("pkg").join("model");
+    assert_eq!(CommitRow::path_label(&dir), "pkg/model");
+    #[cfg(unix)]
+    assert_eq!(
+        CommitRow::path_label(Path::new(r"pkg\literal/model")),
+        r"pkg\literal/model"
+    );
 }
 
 /// 排好的改动列表：各行，和每组、每个目录下面有哪些文件（画勾选框、点勾选框时用，不必每行
