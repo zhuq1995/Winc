@@ -684,6 +684,12 @@ impl App {
             (CloseRequest::CloseFolder, None) => {
                 t!("terminal-close-folder-confirm-many", count = count)
             }
+            (CloseRequest::CloseProject, Some(name)) => {
+                t!("terminal-close-project-confirm-one", name = name)
+            }
+            (CloseRequest::CloseProject, None) => {
+                t!("terminal-close-project-confirm-many", count = count)
+            }
             (_, Some(name)) => t!("terminal-close-window-confirm-one", name = name),
             (_, None) => t!("terminal-close-window-confirm-many", count = count),
         };
@@ -696,6 +702,10 @@ impl App {
             CloseRequest::CloseFolder => (
                 t!("terminal-close-folder-confirm-detail"),
                 t!("cmd-close-folder"),
+            ),
+            CloseRequest::CloseProject => (
+                t!("terminal-close-project-confirm-detail"),
+                t!("cmd-close-project"),
             ),
             CloseRequest::Tabs(_) => (t!("terminal-close-confirm-detail"), t!("common-close")),
             CloseRequest::CloseWindow => (
@@ -1011,7 +1021,7 @@ impl App {
     }
 
     /// 要离开正在看的标签：告诉里面的程序失去了焦点（开了焦点上报时），否则它一直以为自己在前台。
-    fn blur_terminal_tab(&mut self) {
+    pub(in crate::app) fn blur_terminal_tab(&mut self) {
         let t = &mut self.terminal;
         if !std::mem::take(&mut t.focus_sent) {
             return;
@@ -1078,3 +1088,6 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

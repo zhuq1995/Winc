@@ -13,6 +13,7 @@ pub(crate) mod hits;
 mod hover;
 mod input;
 mod lifecycle;
+pub(crate) use lifecycle::FrameRenderer;
 pub(crate) mod lsp;
 pub(crate) mod preview;
 mod release_notes;
@@ -310,7 +311,7 @@ pub enum UserEvent {
     GitSwitchBranch(winc_editor::git::Branch, bool),
     /// 确认框中确认强制推送当前分支。
     GitForcePush,
-    /// 新增 TODO 的确认框：仍然提交（`true`）或取消。
+    /// 新增 TODO 的确认框记录发起仓库和是否继续提交。
     GitCommitTodo(bool),
     /// 提示框中确认发布、推送或同步当前分支；为 `true` 时勾选了「不再询问」。
     GitPushConfirmed(crate::app::git::commit::PushIntent, bool),
@@ -694,6 +695,16 @@ enum Drag {
         unit: diff::SelectUnit,
         origin: (usize, usize),
     },
+    /// 拖动项目列表中的条目：按下处的鼠标纵坐标、条目序号，以及当前落点的间隙序号。
+    ///
+    /// 间隙序号 `0` 表示第一个条目之前，项目数表示最后一个条目之后；落点等于条目原位时
+    /// `drop` 为 `None`。
+    Project {
+        key: crate::winc::WindowKey,
+        start_y: f32,
+        from: usize,
+        drop: Option<usize>,
+    },
 }
 
 impl Drag {
@@ -819,6 +830,16 @@ pub struct App {
     // 布局，以及绘制时记录、点击时使用的几何
     /// 上一帧的布局：各区域的位置与大小，点击时据此确定点击目标。
     pub layout: Layout,
+    /// 项目列表中每个条目的可点击区域与对应的项目。
+    pub(crate) projects_hits: Vec<(Rect, crate::winc::WindowKey)>,
+    /// 项目条目右端关闭按钮的区域与对应的项目。
+    pub(crate) projects_close: Vec<(Rect, crate::winc::WindowKey)>,
+    /// 上一帧项目列表中各项目的编号，按显示顺序。
+    pub(crate) projects_keys: Vec<crate::winc::WindowKey>,
+    /// 项目列表的滚动位置（逻辑像素）。
+    pub(crate) projects_scroll: f32,
+    /// 切换项目后把当前项目滚到可见范围内。
+    pub(crate) projects_reveal: bool,
     /// 标签栏的标签和滚动状态。
     pub tabs: TabBar,
     /// 按最近使用切换标签页的列表和记录。
@@ -905,6 +926,10 @@ pub struct App {
     pub trash: fn(&Path) -> std::io::Result<()>,
     /// 关闭与退出流程的状态。
     pub closing: lifecycle::closing::Closing,
+    /// 保存或格式化期间被推迟的关闭请求，本次询问结束后继续（见 `Closing::resume_deferred_close`）。
+    pub(crate) deferred_close: Option<lifecycle::closing::CloseRequest>,
+    /// 项目已关闭：应用层在下一个事件后把窗口交给相邻的项目，并把它从列表中移除。
+    pub(crate) project_closed: bool,
     /// 退出前是否需要询问用户（各窗口共用同一个值，见 [`crate::winc::Shared::ask_on_quit`]）。
     pub(crate) ask_on_quit: Arc<AtomicBool>,
 
@@ -1150,6 +1175,18 @@ impl App {
         self.pointer.control_pressed = None;
         self.pointer.expand_tab = None;
         self.end_pane_hold_after_press();
+    }
+
+    /// 正在拖动的项目条目：项目编号与当前落点的间隙序号；没有形成拖动时为 `None`。
+    pub(crate) fn dragged_project(&self) -> Option<(crate::winc::WindowKey, usize)> {
+        match self.pointer.drag {
+            Drag::Project {
+                key,
+                drop: Some(drop),
+                ..
+            } => Some((key, drop)),
+            _ => None,
+        }
     }
 
     fn reset_blink(&mut self) {

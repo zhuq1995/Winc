@@ -175,7 +175,6 @@ impl App {
             SplitDown => self.split_editor(Axis::Column),
             MoveToSplitRight => self.move_to_split(Axis::Row),
             MoveToSplitDown => self.move_to_split(Axis::Column),
-            MoveToNewWindow => self.move_tabs_to_new_window(&self.tab_selection()),
             Unsplit => self.unsplit_editor(),
             NextPane => self.cycle_pane(true),
             PreviousPane => self.cycle_pane(false),
@@ -198,6 +197,7 @@ impl App {
             SwitchTab => self.switch_tab(true),
             SwitchTabBack => self.switch_tab(false),
             CloseFolder => self.close_folder(),
+            CloseProject => self.request_close_project(),
             // 只有一个窗口，关闭窗口就是退出，未保存的内容按退出的流程备份或询问。
             CloseWindow => self.request_close_window(),
             CopyPath | CopyRelativePath | CopyFileName | RevealInFinder => {
@@ -728,6 +728,14 @@ impl App {
                 return false;
             }
             Action::RunConfiguration if self.editor.root().is_none() => return false,
+            // 没有项目（临时打开的文件）或没有目录时不可用：关闭项目由项目列表的 ✕ 和项目菜单发起。
+            Action::CloseProject
+                if self.link.key.is_none()
+                    || self.editor.root().is_none()
+                    || self.one_off.waiting.is_some() =>
+            {
+                return false;
+            }
             // 焦点不在文件树或没有选中项时不可用：快捷键不被占用，交给其他控件处理。
             Action::CopyAsPrompt => {
                 return self.focus == Focus::Tree
@@ -827,14 +835,6 @@ impl App {
             }
             Action::MoveToSplitRight | Action::MoveToSplitDown
                 if self.editor.active.is_none() || self.editor.tab_count() < 2 =>
-            {
-                return false;
-            }
-            Action::MoveToNewWindow
-                if !self
-                    .editor
-                    .active()
-                    .is_some_and(crate::app::workspace::tab_windows::movable) =>
             {
                 return false;
             }

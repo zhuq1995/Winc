@@ -593,7 +593,7 @@ impl App {
         } else if let Some(i) = place.worktree {
             self.open_worktree_asking(i);
         } else {
-            self.switch_folder(&place.path);
+            self.open_folder(&place.path);
         }
     }
 

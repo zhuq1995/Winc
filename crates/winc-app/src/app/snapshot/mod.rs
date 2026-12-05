@@ -32,6 +32,7 @@ mod memory;
 mod notices;
 mod pictures;
 mod preview;
+mod projects;
 #[cfg(unix)]
 mod remote;
 mod selected;
@@ -167,7 +168,7 @@ thread_local! {
 }
 
 /// 测试渲染器。仅通过 `offscreen` 创建的标准单缓冲渲染器可归还。
-pub(in crate::app) struct OffscreenRenderer {
+pub(crate) struct OffscreenRenderer {
     renderer: Option<Renderer>,
     pooled: bool,
     drawn: bool,
@@ -175,7 +176,7 @@ pub(in crate::app) struct OffscreenRenderer {
 
 impl OffscreenRenderer {
     /// 包装自行创建的渲染器，保留其缓冲区设置。
-    pub(in crate::app) fn unpooled(renderer: Renderer) -> Self {
+    pub(crate) fn unpooled(renderer: Renderer) -> Self {
         Self {
             renderer: Some(renderer),
             pooled: false,

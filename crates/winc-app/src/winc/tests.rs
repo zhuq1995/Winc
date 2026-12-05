@@ -25,14 +25,43 @@ impl Winc {
         self.windows.iter().map(|slot| slot.key).collect()
     }
 
-    /// 测试用：把当前窗口设为 `key`，与窗口获得焦点时相同。
+    /// 测试用：项目列表里各项的名字。
+    pub(crate) fn project_names(&self) -> Vec<Option<String>> {
+        (self.shared.projects().iter())
+            .map(|project| project.name.clone())
+            .collect()
+    }
+
+    pub(crate) fn active_for_test(&self) -> Option<WindowKey> {
+        self.active_key()
+    }
+
+    /// 测试用：把当前窗口设为 `key`。
     pub(crate) fn set_active(&mut self, key: WindowKey) {
-        self.activate(key);
+        self.active = Some(key);
     }
 
     /// 测试用：跑一遍处理完事件后的那一步，返回窗口的请求和是否该结束事件循环。
     pub(crate) fn settle_for_test(&mut self) -> (Vec<Request>, bool) {
         self.settle()
+    }
+
+    pub(crate) fn apply_request_for_test(&mut self, request: Request) {
+        self.apply_request(request);
+    }
+
+    pub(crate) fn launched_for_test(&mut self, targets: Vec<Target>) -> bool {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.launched(
+            crate::instance::Launch {
+                targets,
+                diffs: Vec::new(),
+                merges: Vec::new(),
+                token: None,
+            },
+            send,
+        );
+        receive.try_recv().unwrap()
     }
 
     /// 测试用：返回打开 `targets` 的窗口，语义见 `window_for`。
@@ -41,6 +70,11 @@ impl Winc {
         targets: &[Target],
     ) -> Result<WindowKey, Option<PathBuf>> {
         self.window_for(targets)
+    }
+
+    /// 测试用：执行重排请求（`after_event` 里由事件循环执行）。
+    pub(crate) fn move_project_for_test(&mut self, key: WindowKey, index: usize) {
+        self.move_project(key, index);
     }
 
     /// 测试用：记下其他窗口开着的目录。

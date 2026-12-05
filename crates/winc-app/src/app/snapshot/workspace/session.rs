@@ -48,6 +48,17 @@ fn the_welcome_page_runs_the_clicked_command() {
 }
 
 #[test]
+#[ignore = "截图，手动运行"]
+fn shoot_start_page_clone_entry() {
+    for (theme, dark) in [("light", false), ("dark", true)] {
+        let mut app = blank_app(dark);
+        shoot(&mut app, &format!("start-page-git-off-{theme}"));
+        app.config.git_enabled = Some(true);
+        shoot(&mut app, &format!("start-page-git-on-{theme}"));
+    }
+}
+
+#[test]
 fn a_file_dropped_on_the_start_page_opens_without_its_folder() {
     let dir = search_folder("drop-file");
     let other = sample_folder("drop-file-other");
@@ -485,6 +496,104 @@ fn switching_folders_keeps_each_folders_tabs() {
 
     let _ = std::fs::remove_dir_all(&a);
     let _ = std::fs::remove_dir_all(&b);
+}
+
+#[test]
+fn close_project_entries_work_with_one_project() {
+    use crate::app::input::context_menu::MenuEntry;
+    use crate::keymap::Action;
+
+    let dir = sample_folder("close-project-entries");
+    let mut winc = crate::winc::Winc::new(
+        None,
+        Some(crate::winc::Template {
+            config_path: None,
+            state_path: None,
+            backup_root: None,
+            themes: std::sync::Arc::new(crate::theme::Themes::built_in()),
+        }),
+    );
+    let key = winc.add_detached(app_with(&dir.join("a.txt"), false));
+    let app = winc.app(key);
+    app.run(Command::Insert("修改".into()));
+    paint(app);
+    assert_eq!(app.projects_width(), 0.0);
+
+    app.open_project_menu();
+    let menu = app.overlays.context_menu.as_ref().unwrap();
+    for command in [MenuCommand::CloseFolder, MenuCommand::CloseProject] {
+        assert!(menu.entries.contains(&MenuEntry::Item(command, true)));
+    }
+    app.run_menu_command(MenuCommand::CloseProject);
+    assert_eq!(
+        app.closing.prompt.as_ref().unwrap().request,
+        CloseRequest::CloseProject
+    );
+    app.answer_save_prompt(SaveChoice::Cancel);
+    assert!(app.editor.active().unwrap().is_dirty());
+
+    app.open_palette();
+    app.overlays.picker.input.set_text(">close project");
+    app.picker_refresh();
+    assert_eq!(palette()[app.overlays.picker.hits[0]], Action::CloseProject);
+    app.picker_accept();
+    assert_eq!(
+        app.closing.prompt.as_ref().unwrap().request,
+        CloseRequest::CloseProject
+    );
+    app.answer_save_prompt(SaveChoice::Discard);
+    assert!(!winc.settle_for_test().1);
+    assert_eq!(winc.keys(), [key]);
+    let app = winc.app(key);
+    assert!(app.editor.root().is_none() && app.editor.documents.is_empty());
+    assert!(!app.action_available(Action::CloseProject));
+    paint(app);
+    assert!(!app.hits.start.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn standalone_folder_does_not_offer_close_project() {
+    use crate::app::input::context_menu::MenuEntry;
+    use crate::keymap::Action;
+
+    let dir = sample_folder("standalone-close-project");
+    let mut winc = crate::winc::Winc::new(None, None);
+    let mut app = blank_app(false);
+    app.open_path(&dir.join("a.txt"));
+    app.start_one_off(&crate::cli::Args {
+        wait: true,
+        ..Default::default()
+    });
+    let key = winc.add_detached(app);
+    let app = winc.app(key);
+    app.open_path(&dir);
+    paint(app);
+    app.open_project_menu();
+    let menu = app.overlays.context_menu.as_ref().unwrap();
+    assert!(
+        menu.entries
+            .contains(&MenuEntry::Item(MenuCommand::CloseFolder, true))
+    );
+    assert!(
+        !menu
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item(MenuCommand::CloseProject, _)))
+    );
+    app.run_menu_command(MenuCommand::CloseProject);
+    app.open_palette();
+    assert!(
+        app.overlays
+            .picker
+            .hits
+            .iter()
+            .all(|&index| palette()[index] != Action::CloseProject)
+    );
+    assert!(app.editor.root().is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 返回存放备份的临时目录路径（名称含 `name` 和进程号），并清除已有的同名目录。
@@ -1412,4 +1521,28 @@ fn switching_folders_recovers_file_edits_and_untitled_drafts() {
     for path in [a, b, backup] {
         std::fs::remove_dir_all(path).unwrap();
     }
+}
+
+#[test]
+fn extra_folders_on_the_command_line_open_as_separate_projects() {
+    let first = sample_folder("projects-first");
+    let second = sample_folder("projects-second");
+    let args = crate::cli::parse([
+        first.clone().into_os_string(),
+        second.clone().into_os_string(),
+    ])
+    .unwrap();
+
+    let mut editor = Editor::default();
+    let crate::Opened {
+        problems, projects, ..
+    } = crate::open_targets(&mut editor, &args);
+    assert!(problems.is_empty(), "{problems:?}");
+    // 第一个目录开在当前项目里，其余目录各占一个项目。
+    assert_eq!(editor.root(), Some(first.as_path()));
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0], second);
+
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
 }

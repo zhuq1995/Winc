@@ -62,6 +62,23 @@ impl PendingChord {
 }
 
 impl App {
+    /// Esc 取消已按下的文件树或项目条目，随后松开鼠标时不执行条目操作。
+    pub(in crate::app) fn cancel_drag_on_escape(&mut self, key: &Key) -> bool {
+        if *key != Key::Named(NamedKey::Escape) {
+            return false;
+        }
+        if self.tree_dragging().is_some() {
+            self.cancel_tree_drag();
+        } else if matches!(self.pointer.drag, Drag::Project { .. }) {
+            self.pointer.drag = Drag::None;
+            self.refresh_hover();
+            self.update_cursor_icon();
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// 处理键盘按下事件 `event`。
     ///
     /// 要退出时置 `Closing::quit_requested`，由应用层结束事件循环。
@@ -103,10 +120,7 @@ impl App {
         self.scroll.keyed = true;
         self.check_lsp_rename();
 
-        if matches!(event.logical_key, Key::Named(NamedKey::Escape))
-            && self.tree_dragging().is_some()
-        {
-            self.cancel_tree_drag();
+        if self.cancel_drag_on_escape(&event.logical_key) {
             return;
         }
         if matches!(event.logical_key, Key::Named(NamedKey::Escape))

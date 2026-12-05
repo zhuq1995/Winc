@@ -316,15 +316,6 @@ impl App {
             }
             at += 1;
         }
-        // 窗口中是项目（有项目文件或附加目录）时改为「关闭项目」。
-        let workspace = self.editor.workspace.as_ref();
-        if workspace.is_some_and(|ws| ws.project().is_some() || !ws.extra_folders().is_empty()) {
-            for entry in menu.iter_mut() {
-                if let MenuEntry::Item(command @ MenuCommand::CloseFolder, _) = entry {
-                    *command = MenuCommand::CloseProject;
-                }
-            }
-        }
         let open = MenuEntry::Item(MenuCommand::OpenFolder, true);
         let Some(at) = menu.iter().position(|entry| *entry == open) else {
             return;

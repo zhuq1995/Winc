@@ -74,13 +74,13 @@ pub enum Action {
     MoveToSplitRight,
     MoveToSplitDown,
     /// 把当前标签（多选时为选中的各个）连同未保存的修改移到新窗口。
-    MoveToNewWindow,
     Unsplit,
     NextPane,
     PreviousPane,
     /// 切换是否展开前台窗格（见 `App::toggle_expanded_pane`）。
     ToggleExpandedPane,
     CloseFolder,
+    CloseProject,
     CloseWindow,
     CopyPath,
     CopyRelativePath,
@@ -585,12 +585,12 @@ impl Action {
             SplitDown => t!("cmd-split-down"),
             MoveToSplitRight => t!("cmd-move-to-split-right"),
             MoveToSplitDown => t!("cmd-move-to-split-down"),
-            MoveToNewWindow => t!("cmd-move-to-new-window"),
             Unsplit => t!("cmd-unsplit"),
             NextPane => t!("cmd-next-pane"),
             PreviousPane => t!("cmd-previous-pane"),
             ToggleExpandedPane => t!("cmd-toggle-expanded-pane"),
             CloseFolder => t!("cmd-close-folder"),
+            CloseProject => t!("cmd-close-project"),
             CloseWindow => t!("cmd-close-window"),
             CopyPath => t!("cmd-copy-path"),
             CopyRelativePath => t!("cmd-copy-relative-path"),
@@ -932,7 +932,7 @@ impl Action {
             | RemoteConnect | RemoteDisconnect | Save | SaveAs | CloseTab | CloseOtherTabs
             | CloseAllTabs | ReopenClosed | NextTab | PreviousTab | FocusTab1 | FocusTab2
             | FocusTab3 | FocusTab4 | FocusTab5 | FocusTab6 | FocusTab7 | FocusTab8 | FocusTab9
-            | SwitchTab | SwitchTabBack | CloseFolder | CloseWindow | CopyPath
+            | SwitchTab | SwitchTabBack | CloseFolder | CloseProject | CloseWindow | CopyPath
             | CopyRelativePath | CopyFileName | CopyAsPrompt | RevealInFinder | CopyActivePath
             | CopyKeyPath | RevealActiveFile | RevealActiveInTree | OpenInTerminal | Quit => {
                 Group::File
@@ -1199,7 +1199,6 @@ impl Action {
             | SplitDown
             | MoveToSplitRight
             | MoveToSplitDown
-            | MoveToNewWindow
             | Unsplit
             | NextPane
             | PreviousPane

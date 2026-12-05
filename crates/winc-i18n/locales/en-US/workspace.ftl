@@ -547,11 +547,6 @@ workspace-save-admin-failed = Writing as administrator failed
 workspace-save-admin-unavailable = Can’t ask for administrator rights: no authorization agent (pkexec) is available
 workspace-save-admin-prompt = Winc wants to save “{ $name }” as administrator.
 workspace-saved = Saved { $name }
-workspace-move-saving-one = “{ $name }” is still saving and wasn’t moved to the new window
-workspace-move-saving-many = { $count ->
-        [one] { $count } file is still saving and wasn’t moved to the new window
-       *[other] { $count } files are still saving and weren’t moved to the new window
-    }
 workspace-drop-to-open = Drag a file or folder into the window to open it
 workspace-picker-unavailable = No file chooser is available. Install xdg-desktop-portal, or drag files into the window to open them
 workspace-picker-failed = Couldn’t open the file chooser: { $error }
@@ -606,3 +601,4 @@ workspace-stdin-read-failed = Couldn’t read standard input: { $error }
 workspace-stdin-truncated = Only the first { $size } MB of standard input was read
 workspace-backup-locked = This folder is open in another Winc window; unsaved changes in this window won’t be backed up automatically
 workspace-backup-failed = Couldn’t back up unsaved changes: { $error }
+workspace-projects-start-page = Start Page

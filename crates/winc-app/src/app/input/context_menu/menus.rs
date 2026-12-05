@@ -276,7 +276,6 @@ pub fn tab_menu(
     has_path: bool,
     in_workspace: bool,
     any_saved: bool,
-    movable: bool,
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
@@ -293,7 +292,6 @@ pub fn tab_menu(
         Item(SplitDown, true),
         Item(MoveToSplitRight, count > 1),
         Item(MoveToSplitDown, count > 1),
-        Item(MoveToNewWindow, movable),
         Separator,
         Item(CopyPath, has_path),
         Item(CopyRelativePath, in_workspace),

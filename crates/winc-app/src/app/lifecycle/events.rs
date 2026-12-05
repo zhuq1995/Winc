@@ -112,7 +112,7 @@ impl ApplicationHandler<UserEvent> for App {
             Ok(window) => Arc::new(window),
             Err(e) => {
                 eprintln!("winc: 无法创建窗口：{e}");
-                self.give_up_window(event_loop);
+                event_loop.exit();
                 return;
             }
         };
@@ -201,7 +201,11 @@ impl ApplicationHandler<UserEvent> for App {
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         {
-            let proxy = self.link.proxy.clone();
+            let proxy = self
+                .link
+                .proxy
+                .as_ref()
+                .map(crate::winc::WindowProxy::active);
             self.link.traffic_lights = crate::macos::TrafficLights::new(
                 &window,
                 // 这三个按钮在卡片顶部的顶栏里垂直居中：顶栏上方有 `ISLAND_MARGIN` 的留白，
@@ -617,7 +621,12 @@ impl App {
             UserEvent::TerminalImageSaved(id, result) => self.terminal_image_saved(id, result),
             UserEvent::TerminalQuit(ok) => match self.closing.confirming.take() {
                 Some(request) if ok => self.request_close(request),
-                Some(CloseRequest::Quit) => super::closing::quit_abandoned(),
+                Some(CloseRequest::Quit) => {
+                    super::closing::quit_abandoned();
+                    self.deferred_close = None;
+                }
+                // 结束终端程序的确认中选了取消：推迟的关闭一并取消。
+                Some(_) => self.deferred_close = None,
                 _ => {}
             },
             UserEvent::CloseConfirmed(ok) => self.close_confirmed(ok),

@@ -4,6 +4,11 @@ use super::*;
 
 use crate::app::scroll::{ScrollTarget, set_scroll_line};
 
+use crate::layout::{PROJECT_GAP, PROJECT_PAD, PROJECT_ROW};
+
+/// 拖动项目条目前需要移动的距离（逻辑像素）：小于它时按点击处理。
+const PROJECT_DRAG_THRESHOLD: f32 = 4.0;
+
 impl App {
     /// 记录鼠标所在的 Markdown 预览代码块和图片。
     pub(in crate::app) fn track_code_hover(&mut self, x: f32, y: f32) {
@@ -17,6 +22,59 @@ impl App {
             self.preview.markdown.image_hover = image;
             self.request_redraw();
         }
+    }
+
+    /// 返回当前指针下的间隙；原位或未超过阈值时取按下条目之前的间隙。
+    pub(super) fn project_drag_gap(
+        &self,
+        key: crate::winc::WindowKey,
+        from: usize,
+        start_y: f32,
+        dragging: bool,
+    ) -> Option<usize> {
+        let (x, y) = self.pointer.mouse;
+        if !self.project_list_at(x, y)
+            || self.overlays.picker.open
+            || self.overlays.alert.is_some()
+            || self.popup().is_some()
+            || !self.project_rows_current()
+            || self.projects_keys.get(from) != Some(&key)
+        {
+            return None;
+        }
+        if !dragging && (y - start_y).abs() < PROJECT_DRAG_THRESHOLD {
+            return Some(from);
+        }
+        let top = self.layout.projects.y + PROJECT_PAD - self.projects_scroll;
+        let gap = ((y - top) / (PROJECT_ROW + PROJECT_GAP)).round();
+        Some(gap.clamp(0.0, self.projects_keys.len() as f32) as usize)
+    }
+
+    /// 移动鼠标或滚动列表后更新插入线；项目按住期间无需重新判断悬停。
+    pub(super) fn update_project_drag(&mut self) -> bool {
+        let Drag::Project {
+            key,
+            start_y,
+            from,
+            drop,
+        } = self.pointer.drag
+        else {
+            return false;
+        };
+        let target = self
+            .project_drag_gap(key, from, start_y, drop.is_some())
+            .filter(|&gap| gap != from && gap != from + 1);
+        if target != drop {
+            self.pointer.drag = Drag::Project {
+                key,
+                start_y,
+                from,
+                drop: target,
+            };
+            self.request_redraw();
+        }
+        self.update_cursor_icon();
+        true
     }
 
     /// 处理鼠标移动到窗口坐标 (`x`, `y`)（逻辑像素）：更新悬停、指针样式和进行中的拖动。
@@ -123,6 +181,9 @@ impl App {
             self.drag_tab((x, y));
         }
         self.drag_terminal_tab(self.terminal.strip.along((x, y)));
+        if self.update_project_drag() {
+            return;
+        }
 
         let hover = self.hover_here(x, y);
         self.set_hover(hover);
@@ -139,6 +200,8 @@ impl App {
                 self.resize_search_dialog((x, y), edge, (from, rect));
             }
             Drag::Picture { at } => self.drag_picture(x, y, at),
+            // 项目条目的插入线已在上面更新。
+            Drag::Project { .. } => {}
             Drag::TerminalSelect | Drag::TerminalMouse(_) => self.terminal_mouse_drag(x, y),
             Drag::None if self.terminal_group_focused_at(x, y) => self.terminal_mouse_hover(x, y),
             Drag::Select { by_word, origin } => self.drag_select(x, y, by_word, origin),

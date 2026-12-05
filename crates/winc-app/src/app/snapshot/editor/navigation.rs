@@ -360,11 +360,12 @@ fn command_palette_runs_commands_and_remembers_them() {
     // Markdown 的写作命令只在编辑 Markdown 时列出，预览显示方式只在能预览的文件中列出。
     let installable = |a: &&crate::keymap::Action| {
         use crate::keymap::Action::{
-            DiffCopyToLeft, DiffCopyToRight, InstallShellCommand, MoveToSplitDown,
+            CloseProject, DiffCopyToLeft, DiffCopyToRight, InstallShellCommand, MoveToSplitDown,
             MoveToSplitRight, NextPane, PreviousPane, SendHttpRequest, ShowPreviewOnly,
             ShowPreviewSource, ShowPreviewSplit, ToggleExpandedPane, UninstallShellCommand,
             Unsplit,
         };
+        // 「关闭项目」从项目列表里移除项目，不在项目列表中的应用（测试里直接建的应用）不列出。
         // 窗格、HTTP 请求和复制改动的命令按当前标签和界面状态显示。
         !a.markdown_only()
             && !matches!(
@@ -372,6 +373,7 @@ fn command_palette_runs_commands_and_remembers_them() {
                 InstallShellCommand
                     | UninstallShellCommand
                     | Unsplit
+                    | CloseProject
                     | NextPane
                     | PreviousPane
                     | ToggleExpandedPane

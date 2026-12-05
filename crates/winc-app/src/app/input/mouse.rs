@@ -59,6 +59,31 @@ impl App {
             self.release_tab();
         }
 
+        // 项目条目用松开时的列表、视口和滚动位置计算落点。
+        if button == MouseButton::Left
+            && let Drag::Project {
+                key,
+                start_y,
+                from,
+                drop,
+            } = self.pointer.drag
+        {
+            if self.pointer.cursor_inside
+                && let Some(gap) = self.project_drag_gap(key, from, start_y, drop.is_some())
+            {
+                let index = if gap > from { gap - 1 } else { gap };
+                let request = if index == from {
+                    crate::winc::Request::Focus(key)
+                } else {
+                    crate::winc::Request::MoveProject(key, index)
+                };
+                self.link.shared.request(request);
+            }
+            self.pointer.drag = Drag::None;
+            self.refresh_hover();
+            self.request_redraw();
+        }
+
         if matches!(button, MouseButton::Left | MouseButton::Middle)
             && let Some(id) = self.pointer.close_pressed.take()
             && let Some((index, _)) = self.tab_at(self.pointer.mouse.0, self.pointer.mouse.1)
@@ -186,7 +211,11 @@ impl App {
         }
         let wheel = move |app: &mut App| {
             if !app.wheel_zoom(delta, fresh) {
+                let scroll = app.projects_scroll;
                 app.scroll_by_wheel(delta, true);
+                if app.projects_scroll != scroll {
+                    app.update_project_drag();
+                }
             }
         };
         // 在前台以外的窗格上滚动：滚动或缩放那个窗格，前台不变。

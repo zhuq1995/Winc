@@ -229,9 +229,8 @@ fn an_unsaved_project_is_marked_until_saved() {
     let menu = project_menu(&mut app);
     assert!(menu.contains(&MenuCommand::SaveProject));
     assert!(!menu.contains(&MenuCommand::SaveProjectAs));
-    // 窗口中的是项目时「关闭目录」是「关闭项目」。
-    assert!(menu.contains(&MenuCommand::CloseProject));
-    assert!(!menu.contains(&MenuCommand::CloseFolder));
+    // fork：「关闭目录」不改名为「关闭项目」（「关闭项目」在 fork 中指从列表里移除项目，只在项目列表里可用）。
+    assert!(menu.contains(&MenuCommand::CloseFolder));
 
     app.save_project_as(main.join("team"));
     assert!(!app.project_unsaved());

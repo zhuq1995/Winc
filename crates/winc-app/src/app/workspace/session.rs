@@ -691,7 +691,7 @@ impl App {
             .request(crate::winc::Request::NewWindow(folder));
     }
 
-    /// 在新窗口中打开文件树中的目录或文件，目录与项目文件按工作区打开，普通文件在新窗口打开该文件。
+    /// 在新项目中打开文件树中的目录或文件：目录与项目文件各占一个项目，普通文件在新的空项目里打开。
     pub(in crate::app) fn open_tree_entry_in_new_window(&mut self, path: &Path) {
         let is_dir = self
             .editor

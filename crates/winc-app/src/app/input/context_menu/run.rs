@@ -230,7 +230,10 @@ impl App {
                         self.browse_remote_host(host);
                     }
                 }
-                MenuCommand::CloseFolder | MenuCommand::CloseProject => self.close_folder(),
+                MenuCommand::CloseFolder => self.close_folder(),
+                MenuCommand::CloseProject => {
+                    self.run_action(Action::CloseProject);
+                }
                 _ => {}
             },
             MenuTarget::AddLanguage(task) => {
@@ -839,7 +842,6 @@ impl App {
         if selection.len() > 1 && selection.contains(&id) {
             match command {
                 MenuCommand::Close => return self.close_tabs(selection),
-                MenuCommand::MoveToNewWindow => return self.move_tabs_to_new_window(&selection),
                 MenuCommand::CloseOthers => {
                     let ids = docs
                         .iter()
@@ -879,7 +881,6 @@ impl App {
                 }
             }
             MenuCommand::Close => self.close_tab(index),
-            MenuCommand::MoveToNewWindow => self.move_tabs_to_new_window(&[id]),
             MenuCommand::SplitRight | MenuCommand::SplitDown => {
                 self.activate_tab(index);
                 let down = command == MenuCommand::SplitDown;

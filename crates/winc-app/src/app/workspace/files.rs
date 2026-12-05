@@ -1411,8 +1411,13 @@ impl App {
             | Pick::ImportTheme
             | Pick::ImportSettings => None,
         };
-
-        let Some(path) = path else { return };
+        // 取消或保存失败时放弃等待中的关闭，推迟的关闭请求一并作废。
+        let Some(path) = path else {
+            if continuation.is_some() {
+                self.deferred_close = None;
+            }
+            return;
+        };
 
         match kind {
             Pick::Open => self.open_from_outside(&path),
@@ -1428,9 +1433,11 @@ impl App {
             Pick::ImportTheme => self.preview_theme_import(&path, None),
             Pick::ImportSettings => self.import_settings(&path),
             Pick::SaveAs(id) => {
-                if self.save_picked(id, path)
-                    && let Some(prompt) = continuation
-                {
+                let saved = self.save_picked(id, path);
+                if !saved && continuation.is_some() {
+                    self.deferred_close = None;
+                }
+                if saved && let Some(prompt) = continuation {
                     self.save_then_close(prompt);
                 }
             }

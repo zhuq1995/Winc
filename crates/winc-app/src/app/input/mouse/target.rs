@@ -260,12 +260,21 @@ impl App {
         match self.pointer.drag {
             Drag::Scrollbar { bar, .. } => return Hover::Scrollbar(bar),
             Drag::DiffSplit { .. } => return Hover::None,
-            _ if self.tree_dragging().is_some() || self.tab_dragging() => {
+            _ if self.tree_dragging().is_some()
+                || self.tab_dragging()
+                || self.dragged_project().is_some() =>
+            {
                 return Hover::None;
             }
             _ => {}
         }
 
+        // 项目列表在最左侧，压在其余部件之上：先判断它。
+        if !self.overlays.picker.open
+            && let Some(target) = self.project_at(x, y)
+        {
+            return target;
+        }
         match self.target_at(x, y) {
             Target::WindowControl(control) => Hover::WindowControl(control),
             Target::ResizeEdge(direction) => Hover::ResizeEdge(direction),
@@ -404,8 +413,9 @@ impl App {
             };
         }
         let l = &self.layout;
-        // 提示框和菜单自身的悬停与点击由调用方先行处理。
-        if self.modal_open() {
+        // 提示框和菜单自身的悬停与点击由调用方先行处理；项目列表占据最左侧一列，其中的条目由
+        // `project_at` 判断。
+        if self.modal_open() || l.projects.contains(x, y) {
             return Target::Blocked;
         }
         // 窗口最外圈的细边用于改变窗口大小，位于所有部件之上；窗口按钮位于顶栏右端。
@@ -1228,6 +1238,8 @@ impl App {
             } else {
                 CursorIcon::Default
             }
+        } else if self.dragged_project().is_some() {
+            CursorIcon::Grabbing
         } else if matches!(self.pointer.drag, Drag::OutlineDivider { .. })
             || self.pointer.hover == Hover::OutlineDivider
         {

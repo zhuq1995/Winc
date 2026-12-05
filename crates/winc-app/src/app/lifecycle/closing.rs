@@ -20,6 +20,8 @@ pub enum CloseRequest {
     Switch(PathBuf),
     /// 关闭目录，回到开始页。
     CloseFolder,
+    /// 关闭项目：关闭所有标签和终端，从侧栏的项目列表中移除。
+    CloseProject,
 }
 
 /// 提示框上被点击的按钮。
@@ -80,6 +82,13 @@ impl App {
     ///
     /// 下次启动时打开当前目录（设置中关掉了「启动时打开上次的目录」时除外）。
     pub(crate) fn request_quit(&mut self) {
+        if self.closing.quit_requested || self.quit_pending() {
+            return;
+        }
+        if self.closing_pending() || self.format.save_pending() {
+            self.defer_close(CloseRequest::Quit);
+            return;
+        }
         if !self.confirm_terminal_quit(CloseRequest::Quit) {
             self.request_close(CloseRequest::Quit);
         }
@@ -112,15 +121,30 @@ impl App {
         }
     }
 
-    /// 处理关闭窗口：标题栏左侧的关闭按钮、`⇧⌘W`，以及没有标签时的 `⌘W`；开了关闭前确认
-    /// 时先询问。
+    /// 关闭共用的系统窗口。普通 macOS 会话隐藏窗口，所有项目继续运行；Windows/Linux 退出全部项目。
     pub(in crate::app) fn request_close_window(&mut self) {
         self.cancel_lsp_rename();
-        if !self.ask_before_close(CloseRequest::CloseWindow) {
-            self.close_window_confirmed();
+        #[cfg(target_os = "macos")]
+        {
+            if self.closing_pending() || self.closing.quit_requested {
+                return;
+            }
+            if self.link.shared.keep_projects_on_close {
+                self.remember_window();
+                self.hide_window();
+            } else {
+                // 临时窗口关闭标签；`--wait` 在等候的标签都关闭后退出。开了关闭前确认时先询问。
+                if !self.ask_before_close(CloseRequest::CloseWindow) {
+                    self.request_close(CloseRequest::CloseWindow);
+                }
+            }
+        }
+        // macOS 以外的平台上关闭窗口就是退出：开了关闭前确认（`confirm_close`）时先询问。
+        #[cfg(not(target_os = "macos"))]
+        if !self.ask_before_close(CloseRequest::Quit) {
+            self.request_quit();
         }
     }
-
     /// 开了关闭前确认时弹出确认框并返回真，确认后由 [`UserEvent::CloseConfirmed`] 继续
     /// `request`；没开、窗口已隐藏时返回假。
     fn ask_before_close(&mut self, request: CloseRequest) -> bool {
@@ -130,8 +154,7 @@ impl App {
         if self.config.confirm_close != Some(true) || self.window.hidden {
             return false;
         }
-        let quits =
-            request == CloseRequest::Quit || !self.link.shared.others() && self.last_window_quits();
+        let quits = request == CloseRequest::Quit || self.last_window_quits();
         let (message, button) = if quits {
             (t!("close-confirm-quit"), t!("cmd-quit"))
         } else {
@@ -152,24 +175,26 @@ impl App {
     pub(in crate::app) fn close_confirmed(&mut self, ok: bool) {
         match self.closing.confirming.take() {
             Some(CloseRequest::Quit) if ok => self.request_quit(),
-            Some(CloseRequest::Quit) => quit_abandoned(),
+            Some(CloseRequest::Quit) => {
+                quit_abandoned();
+                self.deferred_close = None;
+            }
+            Some(CloseRequest::CloseProject) if ok => {
+                self.request_close(CloseRequest::CloseProject)
+            }
+            Some(CloseRequest::CloseProject) => self.deferred_close = None,
             Some(_) if ok => self.close_window_confirmed(),
             _ => {}
         }
     }
-
     /// 关闭最后一个窗口是否退出应用：macOS 以外的平台上总是退出，macOS 上按设置
     /// `editor.quitOnLastWindowClose`。
     fn last_window_quits(&self) -> bool {
         !cfg!(target_os = "macos") || self.config.quit_on_last_window_close == Some(true)
     }
 
-    /// 关闭窗口，不再询问是否关闭。
-    ///
-    /// macOS 上关闭窗口默认不退出应用：关闭目录和所有标签，隐藏窗口，应用留在程序坞中，点击
-    /// 图标时窗口带着开始页回来，退出用 ⌘Q；开了 `editor.quitOnLastWindowClose` 时与其他平台
-    /// 相同，关闭最后一个窗口就是退出。还有别的窗口时只关闭当前窗口。开着目录的窗口与退出一样不逐个询问，未保存的内容写入备份；没开目录的窗口逐个
-    /// 询问。窗口关闭后其中的终端随之结束，有程序在运行时先确认；macOS 上终端继续运行，不确认。
+    /// 关闭窗口，不再询问是否关闭；关掉前确认后走到这里。macOS 的临时窗口关闭标签，其余情况
+    /// 等价于退出（[`App::request_close_window`] 在这些平台上直接退出）。
     fn close_window_confirmed(&mut self) {
         if self.link.shared.others() {
             if !self.confirm_terminal_quit(CloseRequest::CloseWindow) {
@@ -191,6 +216,7 @@ impl App {
             || self.closing.continuation.is_some()
             || self.format.then_close.is_some()
             || self.closing.confirming.is_some()
+            || self.deferred_close == Some(CloseRequest::Quit)
     }
 
     /// 是否正在为退出询问（要不要保存、要不要结束终端里的程序），而不是为别的关闭。
@@ -201,8 +227,51 @@ impl App {
             || quits(&self.closing.continuation)
             || quits(&self.format.then_close)
             || self.closing.confirming == Some(CloseRequest::Quit)
+            || self.deferred_close == Some(CloseRequest::Quit)
     }
 
+    /// 关闭项目（侧栏项目条目右端的 ✕）：关闭标签、目录和终端，窗口交给相邻的项目。
+    ///
+    /// 还有别的项目在时窗口移交过去；这是最后一个项目时留在开始页上。正在保存或格式化时
+    /// 请求记下来，等这次询问结束后继续。
+    pub(crate) fn request_close_project(&mut self) {
+        if self.closing_pending() || self.format.save_pending() {
+            self.defer_close(CloseRequest::CloseProject);
+            return;
+        }
+        if !self.confirm_terminal_quit(CloseRequest::CloseProject) {
+            self.request_close(CloseRequest::CloseProject);
+        }
+    }
+
+    /// 记下保存或格式化期间推迟的关闭；退出优先于关闭项目。
+    fn defer_close(&mut self, request: CloseRequest) {
+        let quit = request == CloseRequest::Quit || self.deferred_close == Some(CloseRequest::Quit);
+        if quit {
+            self.deferred_close = Some(CloseRequest::Quit);
+        } else if self.deferred_close.is_none() {
+            self.deferred_close = Some(request);
+        }
+    }
+
+    /// 上一次关闭结束后，继续被推迟的那次关闭。
+    pub(in crate::app) fn resume_deferred_close(&mut self) {
+        let Some(request) = self.deferred_close.take() else {
+            return;
+        };
+        match request {
+            CloseRequest::Quit => self.request_quit(),
+            CloseRequest::CloseProject => self.request_close_project(),
+            CloseRequest::Tabs(ids) => self.request_close(CloseRequest::Tabs(ids)),
+            CloseRequest::CloseFolder => self.close_folder(),
+            CloseRequest::Switch(folder) => self.switch_folder(&folder),
+            #[cfg(target_os = "macos")]
+            CloseRequest::CloseWindow => self.request_close_window(),
+            // macOS 以外的平台上关闭窗口就是退出（见 `request_close_window`）。
+            #[cfg(not(target_os = "macos"))]
+            CloseRequest::CloseWindow => self.request_quit(),
+        }
+    }
     /// 关闭目录（项目名菜单中的「关闭目录」）：先记录它的现场，再关闭所有标签和终端，回到开始页。
     pub(in crate::app) fn close_folder(&mut self) {
         if self.editor.workspace.is_none() {
@@ -219,7 +288,7 @@ impl App {
     /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。
     pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
         // 正在为关闭而保存或格式化时，等待其完成，不重复处理。
-        if self.format.then_close.is_some() {
+        if self.format.then_close.is_some() || self.closing.continuation.is_some() {
             return;
         }
         // 后台在存的文档先存完：要不要问、备份哪些，都按存完以后的样子算。只关几个标签时只等
@@ -262,7 +331,8 @@ impl App {
                 CloseRequest::Quit
                 | CloseRequest::CloseWindow
                 | CloseRequest::Switch(_)
-                | CloseRequest::CloseFolder => true,
+                | CloseRequest::CloseFolder
+                | CloseRequest::CloseProject => true,
             })
             .map(|d| d.id)
             .collect();
@@ -335,6 +405,7 @@ impl App {
         if self.window.handle.is_none() {
             return;
         }
+        self.show_window();
         let buttons = vec![
             AlertButton::new(save),
             AlertButton::cancel(t!("common-cancel")),
@@ -349,6 +420,7 @@ impl App {
         // 窗口上已有其他面板，提示框没有弹出：放弃这次询问，不关闭任何内容。
         if !shown {
             self.closing.prompt = None;
+            self.deferred_close = None;
         }
     }
 
@@ -359,7 +431,8 @@ impl App {
         };
 
         match choice {
-            SaveChoice::Cancel => {}
+            // 取消这次关闭，推迟的关闭也一并取消。
+            SaveChoice::Cancel => self.deferred_close = None,
             SaveChoice::Discard => self.finish_close(prompt.request),
             SaveChoice::Save => self.save_then_close(prompt),
         }
@@ -390,6 +463,7 @@ impl App {
                 return;
             }
             if !self.save_document(id, None) {
+                self.deferred_close = None;
                 return;
             }
             prompt.dirty.remove(0);
@@ -407,7 +481,14 @@ impl App {
                 self.quit_backups();
                 self.closing.quit_requested = true;
             }
+            #[cfg(target_os = "macos")]
             CloseRequest::CloseWindow => self.close_window_now(),
+            // macOS 以外的平台上关闭窗口就是退出。
+            #[cfg(not(target_os = "macos"))]
+            CloseRequest::CloseWindow => {
+                self.quit_backups();
+                self.closing.quit_requested = true;
+            }
             CloseRequest::Switch(folder) => {
                 self.stage_closed_workspace();
                 self.remove_all_tabs();
@@ -420,9 +501,21 @@ impl App {
                 self.set_terminal_open(false);
                 self.close_folder_now();
             }
+            // 与关闭目录相同，另外告诉应用层把这个项目从列表中移除。
+            CloseRequest::CloseProject => {
+                // 项目不再存在：解除它打开的文档与语言服务器的关联。
+                self.leave_lsp();
+                self.remove_all_tabs();
+                self.close_all_terminal_tabs();
+                self.set_terminal_open(false);
+                self.close_folder_now();
+                self.project_closed = true;
+            }
         }
         self.relayout();
         self.request_redraw();
+        // 保存或格式化期间推迟的关闭（例如关项目时又按了 ⌘Q）在这里继续。
+        self.resume_deferred_close();
     }
 
     /// 关闭窗口而不退出应用（macOS）；询问过的文档都已保存或放弃。
@@ -430,6 +523,7 @@ impl App {
     /// 与退出时一样留下已备份的内容，并记下目录的现场；再把这些备份交给磁盘保管（不随标签
     /// 关闭而删除），关闭所有标签和目录，隐藏窗口。以后从最近列表打开该目录时，标签和未保存的
     /// 内容都恢复。
+    #[cfg(target_os = "macos")]
     fn close_window_now(&mut self) {
         self.vim_persist();
         self.remember_window();
@@ -487,8 +581,7 @@ impl App {
 
     /// 从窗口中去掉 `ids` 对应的标签，不询问，返回因此不再打开的文档。
     ///
-    /// `closing` 为 `false` 时文档交给其他窗口（见 [`App::move_tabs_to_new_window`]），不记入最近
-    /// 关闭的标签。全部去掉以后才重新排版一次：逐个排版时，中途轮到当前的每个文档都会按自动换行
+    /// `closing` 为 `false` 时只是从标签栏拿走（不记入最近关闭的标签）。全部去掉以后才重新排版一次：逐个排版时，中途轮到当前的每个文档都会按自动换行
     /// 整篇折一遍，下一步又被去掉。
     pub(in crate::app) fn take_tabs(&mut self, ids: &[DocumentId], closing: bool) -> Vec<Document> {
         // 前台窗格的标签全部关掉时窗格随之去掉：先记下现在的样子，供过渡使用。

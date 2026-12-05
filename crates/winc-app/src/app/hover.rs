@@ -142,6 +142,10 @@ pub enum Hover {
     Blame(usize),
     /// 行尾当前行追溯标注，参数为行序号（从 0 起）。
     InlineBlame(usize),
+    /// 项目列表中的一个条目。
+    Project(crate::winc::WindowKey),
+    /// 项目条目右端的关闭按钮。
+    ProjectClose(crate::winc::WindowKey),
 }
 
 impl Hover {

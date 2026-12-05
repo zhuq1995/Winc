@@ -479,6 +479,9 @@ impl App {
                     root.is_some_and(winc_backend::is_remote),
                 ));
                 self.add_folder_entries(&mut menu);
+                if self.action_available(Action::CloseProject) {
+                    menu.push(MenuEntry::Item(MenuCommand::CloseProject, true));
+                }
                 menu
             }
             MenuTarget::Tree(Some(_))
@@ -790,8 +793,6 @@ impl App {
                 } else {
                     vec![*id]
                 };
-                let movable = (targets.iter().filter_map(|&t| self.editor.document(t)))
-                    .all(crate::app::workspace::tab_windows::movable);
                 let mut menu = tab_menu(
                     span,
                     targets.len(),
@@ -799,7 +800,6 @@ impl App {
                     path.is_some(),
                     path.is_some_and(|p| self.relative_path(p).is_some()),
                     docs.iter().any(|d| !d.is_dirty()),
-                    movable,
                 );
                 let doc = &docs[index];
                 if path.is_some_and(|path| self.can_run_script(path)) {

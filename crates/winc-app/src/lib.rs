@@ -366,6 +366,10 @@ pub fn run() {
     }
 
     winc.add(key, app);
+    if args.targets.is_empty() && !args.one_off() {
+        winc.restore_folderless_project();
+    }
+    winc.open_projects(opened.projects);
     winc.restore_windows(&others);
     // 指定了 `--new-instance` 的进程不接收之后启动的 winc 交来的目录和文件，这些仍交给原来
     // 运行着的 winc。
@@ -398,6 +402,8 @@ pub(crate) struct Opened {
     pub jumps: Vec<(winc_editor::DocumentId, winc_editor::goto::TargetPos)>,
     /// 要打开的项目文件，在窗口建好后打开（见 [`App::open_folder_now`]）。
     pub project: Option<PathBuf>,
+    /// 其余目录各占一个项目（见 [`Winc::open_projects`](crate::winc::Winc::open_projects)）。
+    pub projects: Vec<PathBuf>,
 }
 
 /// 按命令行参数打开目录和文件。
@@ -405,10 +411,12 @@ pub(crate) struct Opened {
 /// 只给出文件时不打开其所在的目录；带位置的目标（`文件:行` 等）选中该处。
 /// 不存在的文件打开为新文件，保存时才写入磁盘（见 [`Editor::open_tab_or_new`]）。
 /// 大文件只开标签不读取，留给窗口在后台读取（见 [`App::load_at_launch`]）。临时打开（`--wait`、
-/// `-`）时不接受目录。远端的目标（`ssh://`）跳过：连接之后才能打开，见 [`cli::remote_open`]。
+/// `-`）时不接受目录。第一个目录成为编辑器的工作区，其余目录各占一个项目，文件都开在当前
+/// 项目里。远端的目标（`ssh://`）跳过：连接之后才能打开，见 [`cli::remote_open`]。
 pub(crate) fn open_targets(editor: &mut Editor, args: &cli::Args) -> Opened {
     let mut problems = Vec::new();
     let mut jumps = Vec::new();
+    let mut projects = Vec::new();
     let mut first_file = None;
     let mut project = None;
     let local = args.targets.iter();
@@ -422,6 +430,10 @@ pub(crate) fn open_targets(editor: &mut Editor, args: &cli::Args) -> Opened {
             if args.one_off() {
                 let path = target.path.display().to_string();
                 problems.push(winc_i18n::t!("cmd-cli-wait-folder", path = path));
+                continue;
+            }
+            if editor.root().is_some() {
+                projects.push(target.path.clone());
                 continue;
             }
             if let Err(e) = editor.open_folder(&target.path) {
@@ -469,6 +481,7 @@ pub(crate) fn open_targets(editor: &mut Editor, args: &cli::Args) -> Opened {
         problems,
         jumps,
         project,
+        projects,
     }
 }
 
