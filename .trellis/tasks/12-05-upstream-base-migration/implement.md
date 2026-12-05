@@ -58,7 +58,7 @@ cargo test -p winc-app --lib closing_the_shared_window_
 
 - [x] 3.1 保留表：`fork-preservation.md`——F01–F21 每行新基线实现（文件:行）与检查结果；F09/F13 上游等价依据；E10/E11 删除项、随 E02 不带的多窗口用例、原有缺口（events/tests.rs、4 个基线失败）登记。核对中发现提交前的 `save_dirty_documents` 没有等格式化（dev 有），已补回（F15）。
 - [x] 3.2 文档：`fork-features.md`（定位基线、E02/E03/E05/E07/E08 状态、新增 E09–E11、F01/F02/F05/F06/F07/F09/F10/F13/F15/F17/F20 实现与契约、已移植节改为历史说明）、`fork-maintenance.md`（基线迁移条目、窗口层承载结构）、`SKILL.md`（建议方案与 3.8 基线迁移流程）、`windows-packaging.md`（与 `package.ps1` 核对，无需改）、`.trellis/spec/backend/window-projects.md`、`git-staging.md`（`DiffKind`、`hunk_inclusions`、`CommitOverflow`、`draw_body` 签名）。
-- [ ] 3.3 reviewer 子代理只读评审分支相对 `fcd78edf` 的全部提交。
+- [x] 3.3 reviewer 子代理只读评审分支相对 `fcd78edf` 的全部提交。结果：两条高严重度已修（`save_with_notes` 失败时清除 `deferred_close`、结束后 `resume_deferred_close`；`cancel_format`/`cancel_all_formatting` 清除 `saving`），两条中严重度已修（后台项目上的推迟关闭先经 `Request::Focus` 要回窗口，`put_window` 再恢复），其余为按设计或上游措辞，不改。门禁：`cargo clippy -p winc-app --all-targets` 无警告，`cargo test -p winc-app --lib` 928 passed / 4 failed（基线既有）。
 - [ ] 3.4 合回：`git switch dev`、`git merge --no-ff feat/upstream-base`，冲突按分支树解决；门禁：`git diff --stat feat/upstream-base dev` 为空、`git merge-base --is-ancestor fcd78edf dev`；合回后再跑一次全量门禁。
 - [ ] 3.5 推送 `dev`、删除试验分支与 `feat/upstream-02441-port`、`feat/upstream-02145-staging`、`merge/upstream-main`；核对远端。
 - [ ] 3.6 11-27、11-30、12-05 的 `implement.md` 记录取代关系后 `task.py archive`；journal；最终报告。
