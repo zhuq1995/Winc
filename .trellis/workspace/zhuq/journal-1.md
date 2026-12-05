@@ -133,3 +133,25 @@ Windows 实机未启动：项目切换、终端继续运行、保存/退出确�
 ### Status
 
 [OK] **任务完成**（推送 `dev` 与 `merge/upstream-main`、`stash@{0}` 的清理等用户决定）
+
+## 2026-12-06 本地 Windows 打包 v0.2.441（基线迁移后）
+
+构建 HEAD `7efd9f39`（dev，与 `fcd78edf` 基线加 fork 提交一致），按 `windows-packaging.md` 的步骤执行，
+日志 `target/baseline/package-v02441.log`（步骤 1–5）与 `package-v02441-part2.log`（步骤 3–5 重跑）。
+
+### 产物
+
+| 产物 | 路径 | 大小 |
+|------|------|------|
+| NSIS 安装包 | `target/x86_64-pc-windows-msvc/release/bundle/nsis/Winc-0.2.441-windows-x64-setup.exe` | 11 876 980 字节 |
+| 便携 zip | `target/x86_64-pc-windows-msvc/release/bundle/portable/Winc-0.2.441-windows-x64-portable.zip` | 17 730 549 字节 |
+
+### 结果
+
+- 包内 `winc.exe` 与 release 构建、便携 zip、安装包（7z 解包）三处 SHA-256 一致：`fd20199894fda47342418a797babc2c8e5e6a4942e90a2e728a1439f3dce79b5`。
+- 安装包版本资源 FileVersion 0.2.441；安装包内容含 `path.ps1`、`icons/*.ico`（17 个）、6 个远端服务进程；便携 zip 17 个条目，与上游 v0.2.441 便携包清单一致，`unzip -t` 无错；`bin/winc` 为 LF。
+- `cargo xtask server` 在本机只建出 Linux x86_64/aarch64 与 Windows x86_64 三个：Darwin 两个需要 Apple SDK，`winc-server-Windows-aarch64` 需要 MSVC ARM64 库（本机未安装）。这三个取自上游 v0.2.441 的 `Winc-0.2.441-windows-x64-portable.zip`（与发布页 `SHA256SUMS` 核对一致）；`winc-server` 的源码与上游相同。
+
+### 未验证
+
+安装包未安装运行（`verify.ps1` 会改注册表与 Path，未执行）。

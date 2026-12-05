@@ -11,7 +11,7 @@
 cargo build --release --locked --target x86_64-pc-windows-msvc -p winc -p winc-pty
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --release --locked --target x86_64-unknown-linux-musl -p winc-watch
-cargo xtask server
+cargo xtask server   # Windows 上跳过两个 Darwin 目标，见下方说明
 cargo xtask icons target/x86_64-pc-windows-msvc/release/bundle/icons
 
 # 2. 取微软的 conpty.dll 与 OpenConsole.exe（NuGet 固定版本，校验 SHA-256）
@@ -40,6 +40,8 @@ MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/NSIS/makensis.exe" /V2 /INPUTCHA
 - Git Bash 会把 `/V2`、`/DSOURCE=…` 当路径改写，`makensis` 因此找不到脚本，调用时必须带 `MSYS2_ARG_CONV_EXCL='*'`。
 - 产物：`target/x86_64-pc-windows-msvc/release/bundle/nsis/Winc-<VERSION>-windows-x64-setup.exe`；便携包：`…/bundle/portable/Winc-<VERSION>-windows-x64-portable.zip`。
 - 未签名的影响：安装包没有 Authenticode 签名，首次运行会触发 SmartScreen 提示。编译时若没有 `WINC_UPDATE_PUBLIC_KEY`（`crates/winc-app/src/updates.rs:113` 用 `option_env!` 读），安装后的程序不检查更新。
+- Windows 上 `cargo xtask server` 跳过两个 Darwin 服务进程（链接 Mach-O 需要 Apple 的 SDK），`package.ps1` 要求 6 个都在：两个 Darwin 的取自 macOS 上的构建，或同版本上游发布包的 `Winc-<VERSION>-windows-x64-portable.zip`（下载后与发布页 `SHA256SUMS` 核对），放进 `target/remote-server/`。
+- `winc-server-Windows-aarch64` 要 MSVC 的 ARM64 库（`VC/Tools/MSVC/<版本>/lib/arm64`）。缺少时链接报 `link: extra operand …rlib`（`link.exe` 落到 Git 的 `usr/bin/link.exe`）：安装「MSVC v143 - VS 2022 C++ ARM64 生成工具」，或同样从上游发布包取这个文件。
 - `release/windows/verify.ps1` 会静默安装 NSIS 与 MSI 两条链并改写注册表、开始菜单和 Path，需要 MSI 在场；本机已有 Winc 在运行时不要执行。检查安装包可以用 `pwsh` 读版本资源，或把安装目录指到空目录后手工卸载。
 
 包生成后检查版本资源、必需文件和压缩包完整性，提取包内 `winc.exe` 与 release 构建比较 SHA-256。功能与交付清单见 [F20](fork-features.md#f20-本地-windows-包)。

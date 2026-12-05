@@ -208,7 +208,7 @@
 ### F20 本地 Windows 包
 
 - 契约：本机产出未签名 NSIS 与 portable zip；版本取 `VERSION`，本地构建不配置更新密钥时自动更新关闭。发布签名流程另按发布授权执行。
-- 必需内容：`winc.exe`、`winc-pty.exe`、`conpty.dll`、`OpenConsole.exe`、`winc-watch`、`LICENSE`、`NOTICE`、`winc.ico`、`bin/winc`（LF 行尾）与 `bin/winc.cmd`、`path.ps1`、`icons/*.ico`（每组文件类型一个文档图标）、`target/remote-server/` 下 6 个远端服务进程（`winc-server-Linux-x86_64`、`winc-server-Linux-aarch64`、`winc-server-Darwin-arm64`、`winc-server-Darwin-x86_64`、`winc-server-Windows-x86_64`、`winc-server-Windows-aarch64`）；portable 另有 `data/README.txt`。安装包登记 `winc:` URL 协议与 `App Paths\winc.exe`。
+- 必需内容：`winc.exe`、`winc-pty.exe`、`conpty.dll`、`OpenConsole.exe`、`winc-watch`、`LICENSE`、`NOTICE`、`winc.ico`、`bin/winc`（LF 行尾）与 `bin/winc.cmd`、`target/remote-server/` 下 6 个远端服务进程（`winc-server-Linux-x86_64`、`winc-server-Linux-aarch64`、`winc-server-Darwin-arm64`、`winc-server-Darwin-x86_64`、`winc-server-Windows-x86_64`、`winc-server-Windows-aarch64`）；安装包另有 `path.ps1`、`icons/*.ico`（每组文件类型一个文档图标）；portable 另有 `data/README.txt`。安装包登记 `winc:` URL 协议与 `App Paths\winc.exe`。
 - 构建：Windows release 主程序/pty、musl watch、`cargo xtask server`、`cargo xtask icons`、PowerShell 7 的 `release/windows/conpty.ps1`、`release/windows/package.ps1 -Phase portable`、NSIS。参数与产物路径见 [Windows 打包步骤](windows-packaging.md)。
 - 约束：`RUNNER_TEMP/build-config.json` 的 version 与仓库一致；NSIS 四段 `VIProductVersion`；Git Bash 调 makensis 时 `MSYS2_ARG_CONV_EXCL='*'`；网络命令带超时，长构建后台运行。
 - 检查：版本资源、压缩包测试、包内必需文件和主程序哈希。`release/windows/verify.ps1` 会安装并改注册表/Path，执行需要对应授权。
