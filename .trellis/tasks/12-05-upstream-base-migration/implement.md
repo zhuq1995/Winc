@@ -16,22 +16,24 @@ cargo test -p winc-app --lib closing_the_shared_window_
 
 ## 阶段 0 准备
 
-- [ ] 0.1 提交本任务产物与两份研究报告到 `dev`；`task.py start 12-05-upstream-base-migration`。
-- [ ] 0.2 `git switch -c feat/upstream-base fcd78edf`；核对 `git status` 干净、`git rev-parse HEAD` = `fcd78edf`。
-- [ ] 0.3 基线提交：`git checkout dev -- .trellis .agents .pi AGENTS.md README.md README.zh-CN.md`；删除 E01/E04/E06/E09 文件；`release/windows/package.ps1`、`release/README.md` 重放 fork 改动；提交「chore: 以 v0.2.441 为基线并恢复 fork 仓库级差异」。
+- [x] 0.1 提交本任务产物与两份研究报告到 `dev`；`task.py start 12-05-upstream-base-migration`。
+- [x] 0.2 `git switch -c feat/upstream-base fcd78edf`；核对 `git status` 干净、`git rev-parse HEAD` = `fcd78edf`。
+- [x] 0.3 基线提交：`git checkout dev -- .trellis .agents .pi AGENTS.md README.md README.zh-CN.md`；删除 E01/E04/E06/E09 文件；`release/windows/package.ps1`、`release/README.md` 重放 fork 改动；提交「chore: 以 v0.2.441 为基线并恢复 fork 仓库级差异」。
   - 门禁：`git diff fcd78edf HEAD --stat -- crates` 为空；`git ls-files .trellis .agents .pi | wc -l` 与 dev 一致。
-- [ ] 0.4 基线全量门禁：fmt、clippy、`cargo test --workspace --no-fail-fast`（日志 `target/baseline/test-v02441-base.log`，记录 passed/failed 作为新基线）；musl check。
+- [x] 0.4 基线全量门禁：fmt、clippy、`cargo test --workspace --no-fail-fast`（日志 `target/baseline/test-v02441-base.log`，记录 passed/failed 作为新基线）；musl check。
+  - 结果：提交 `773985d5`；fmt/clippy 通过；基线日志里 4 个 winc-app 用例在 Windows 失败（`git_repository_log::repository_log_uses_the_selected_tree_root`、`workspace::watch::{git_status_rechecks_recover_missed_notifications, deleting_the_repository_removes_the_commit_view, focus_rechecks_git_with_a_live_local_watcher}`）：上游测试用 `Formatter` 的 `PATH` 固定为 `/usr/bin:/bin:/usr/sbin:/sbin`（`startup.rs::formatter`），`spawn_git` 用同一个 Shell 找 `git`，Windows 上找不到 → 「未找到 Git」。上游 CI 只在 Unix 运行这些用例。musl check 留到阶段 2 末尾。
   - 上游已知差异：`.cargo/config.toml` 的 `+crt-static` 使 MSVC 测试静态链接；首次全量编译较久，后台运行。
 
 ## 阶段 1 非窗口层（依赖少、补丁小）
 
-- [ ] 1.1 winc-editor F12/F17：`crates/winc-editor/src/git.rs` 加 `Entry.is_symlink`；`git/parse.rs` 加 `SYMLINK_MODE` 与解析；`test_util.rs::quiet`、`git/tests/fixtures.rs` autocrlf、各测试 `quiet(...)` 包装。门禁：`cargo test -p winc-editor`。
-- [ ] 1.2 F11：`app/git/commit/state.rs::stages_by_hunk`、`picks.rs` 两处 `is_symlink`、`app/diff.rs` 提示、`git-stage-partial-symlink` 双语、测试 `symbolic_links_have_no_partial_staging_controls`。门禁：`cargo test -p winc-app --lib snapshot::git`。
-- [ ] 1.3 F14：`MenuCommand::LocationCopyName`、位置菜单、`run.rs`、`git-location-copy-name` 双语、`location_menu_copies_the_selected_worktree_name`。门禁：`cargo test -p winc-app --lib location_picker`、`cargo test -p winc-i18n`。
-- [ ] 1.4 F15：`app/editor/format.rs` 作业号（`next_id`、`Running.job`、`Outcome`、`save_id`）、`a_stale_format_result_is_discarded`、snapshot。门禁：`cargo test -p winc-app --lib format`。
-- [ ] 1.5 F09 补充与 F12 补充：提交前后台重读状态、`rollback_busy()`；核对上游 `changes.rs` 的改动检测后决定 `index_changed`；`flip_staged`。门禁：`cargo test -p winc-app --lib snapshot::git::commit`。
-- [ ] 1.6 F17 app 侧：`CommitRow::path_label` 与 `commit_row_labels_use_forward_slashes`、`snapshot/git.rs` autocrlf。门禁：`cargo test -p winc-app --lib commit_row_labels`。
-- [ ] 1.7 阶段门禁 + 提交（每步一个提交）。
+- [x] 1.1 winc-editor F12/F17：`crates/winc-editor/src/git.rs` 加 `Entry.is_symlink`；`git/parse.rs` 加 `SYMLINK_MODE` 与解析；`test_util.rs::quiet`、`git/tests/fixtures.rs` autocrlf、各测试 `quiet(...)` 包装。门禁：`cargo test -p winc-editor`。
+- [x] 1.2 F11：`app/git/commit/state.rs::stages_by_hunk`、`picks.rs` 两处 `is_symlink`、`app/diff.rs` 提示、`git-stage-partial-symlink` 双语、测试 `symbolic_links_have_no_partial_staging_controls`。门禁：`cargo test -p winc-app --lib snapshot::git`。
+- [x] 1.3 F14：`MenuCommand::LocationCopyName`、位置菜单、`run.rs`、`git-location-copy-name` 双语、`location_menu_copies_the_selected_worktree_name`。门禁：`cargo test -p winc-app --lib location_picker`、`cargo test -p winc-i18n`。
+- [x] 1.4 F15：`app/editor/format.rs` 作业号（`next_id`、`Running.job`、`Outcome`、`save_id`）、`a_stale_format_result_is_discarded`、snapshot。门禁：`cargo test -p winc-app --lib format`。
+- [x] 1.5 F09 补充与 F12 补充：提交前后台重读状态、`rollback_busy()`；核对上游 `changes.rs` 的改动检测后决定 `index_changed`；`flip_staged`。门禁：`cargo test -p winc-app --lib snapshot::git::commit`。
+- [x] 1.6 F17 app 侧：`CommitRow::path_label` 与 `commit_row_labels_use_forward_slashes`、`snapshot/git.rs` autocrlf。门禁：`cargo test -p winc-app --lib commit_row_labels`。
+- [x] 1.7 阶段门禁 + 提交（每步一个提交）。提交：`3f2547d5`（winc-editor F12/F17）、`b793cb73`（F11）、`943dd589`（F14）、`5289a8f3`（F15）、`f386700c`（F12 改名翻转 + 行号栏以暂存区为基准）、`c0468cc0`（F17 app 侧）。clippy 无警告；`cargo test -p winc-app -p winc-editor` 1484 passed / 4 failed（即 0.4 的 4 个基线失败）；`cargo test -p winc-i18n` 9 passed。
+  - 未重做：F09 补充项「提交前后台重读状态」「`rollback_busy()`」不在 F09 契约内，保留表登记为未重做；F15 的关闭流程接入（`deferred_close`/`resume_deferred_close`）在 2.3 完成。
 
 ## 阶段 2 窗口层
 
