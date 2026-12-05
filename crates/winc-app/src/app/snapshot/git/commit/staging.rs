@@ -671,4 +671,47 @@ fn rolling_back_changes_keeps_what_is_staged() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 符号链接的改动只能整文件暂存或取消暂存：差异里没有勾选框，勾选式暂存下也没有勾选框。
+#[test]
+fn symbolic_links_have_no_partial_staging_controls() {
+    let dir = search_folder("git-stage-link");
+    if !long_repo(&dir) {
+        return;
+    }
+    let mut app = app_with(&dir, false);
+    app.settings_toggle(Setting::GitModule);
+    if git_unusable(&app) {
+        return;
+    }
+    let root = app.git.root.clone().unwrap();
+    let file = root.join("src/link.txt");
+    std::fs::write(&file, "old-target").unwrap();
+    git_in(&root, &["config", "core.symlinks", "false"]);
+    let output = std::process::Command::new(super::super::git_program())
+        .args(["hash-object", "-w", "--", "src/link.txt"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let oid = String::from_utf8(output.stdout).unwrap();
+    let entry = format!("120000,{},src/link.txt", oid.trim());
+    git_in(&root, &["update-index", "--add", "--cacheinfo", &entry]);
+    git_in(&root, &["commit", "-qm", "link"]);
+    std::fs::write(&file, "new-target").unwrap();
+    app.git_refresh();
+
+    for staging in [true, false] {
+        app.git.commit.set_staging(staging);
+        app.fetch_changes(&file, Target::Open);
+        paint(&mut app);
+        let view = app.editor.active().unwrap().diff.as_deref().unwrap();
+        assert!(!view.hunks.is_empty());
+        assert!(picks(&app).is_empty());
+        assert!(!app.hits.diff.iter().any(|(_, target)| matches!(
+            target,
+            DiffTarget::Include(_) | DiffTarget::IncludeLine(_, _)
+        )));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
 mod split;

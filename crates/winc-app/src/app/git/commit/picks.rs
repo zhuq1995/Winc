@@ -331,7 +331,7 @@ impl CommitState {
         hunk: usize,
         all: &[(u64, Range<usize>)],
     ) {
-        if hunk >= all.len() {
+        if entry.is_symlink || hunk >= all.len() {
             return;
         }
         if !self.picked(entry) {
@@ -362,6 +362,9 @@ impl CommitState {
         (side, line): (usize, usize),
         all: &[(u64, Range<usize>)],
     ) {
+        if entry.is_symlink {
+            return;
+        }
         let Some((key, old)) = all.get(hunk).cloned() else {
             return;
         };

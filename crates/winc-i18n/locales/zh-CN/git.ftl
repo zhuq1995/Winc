@@ -376,6 +376,7 @@ git-undo-commit-failed = 无法撤销提交：{ $error }
 git-commit-partial-not-utf8 = 「{ $name }」不是 UTF-8 文本，无法仅提交部分更改
 git-rollback-nothing-unstaged = 没有可回滚的未暂存更改
 git-stage-partial-not-utf8 = 「{ $name }」不是 UTF-8 文本，无法仅暂存部分更改
+git-stage-partial-symlink = 「{ $name }」涉及符号链接，只能整文件暂存或取消暂存
 git-stage-failed = 无法更新暂存区：{ $error }
 git-stage-nothing = 当前文件没有未暂存的更改
 git-skip-confirm = 要跳过此提交吗？

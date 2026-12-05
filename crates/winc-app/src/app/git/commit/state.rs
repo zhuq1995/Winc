@@ -459,11 +459,12 @@ impl CommitScope {
     }
 }
 
-/// 文件 `entry` 是否可以按段、按行暂存：冲突中的文件、被删除的文件和目录只能整个暂存。
+/// 文件 `entry` 是否可以按段、按行暂存：冲突中的文件、被删除的文件、目录和符号链接只能整个暂存。
 pub(crate) fn stages_by_hunk(entry: &Entry) -> bool {
     use winc_editor::git::Change::Deleted;
     !entry.conflicted()
         && !entry.is_dir
+        && !entry.is_symlink
         && entry.staged != Some(Deleted)
         && entry.unstaged != Some(Deleted)
 }
