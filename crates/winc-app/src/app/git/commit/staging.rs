@@ -61,6 +61,8 @@ impl App {
         for path in &touched {
             self.git.commit.index.remove(path);
         }
+        // 暂存区变了：行号栏的改动标记改以新的暂存区为基准。
+        self.git.changes.index_changed(touched.iter().cloned());
         let job = if on {
             StageJob::Add(touched)
         } else {
@@ -418,17 +420,22 @@ impl App {
 /// 已经处于该状态的文件不动；冲突中的文件不能取消暂存。
 pub(super) fn flip_staged(entry: &mut Entry, on: bool, touched: &mut Vec<PathBuf>) {
     if on {
-        if entry.unstaged.is_none() {
+        let Some(unstaged) = entry.unstaged else {
             return;
-        }
-        entry.staged = Some(match (entry.staged, entry.unstaged) {
-            (Some(Change::Added), _) | (_, Some(Change::Untracked)) => Change::Added,
-            (_, Some(Change::Deleted)) => Change::Deleted,
+        };
+        entry.staged = Some(match (entry.staged, unstaged) {
+            (_, Change::Deleted) => Change::Deleted,
+            (_, Change::Renamed) => Change::Renamed,
+            (Some(Change::Added), _) | (_, Change::Untracked | Change::Added) => Change::Added,
             (Some(Change::Renamed), _) => Change::Renamed,
             _ => Change::Modified,
         });
         entry.unstaged = None;
         touched.push(entry.path.clone());
+        // 工作区侧的改名：原来的路径一并暂存删除。
+        if unstaged == Change::Renamed {
+            touched.extend(entry.from.clone());
+        }
     } else {
         let Some(staged) = entry.staged.filter(|_| !entry.conflicted()) else {
             return;
@@ -440,8 +447,10 @@ pub(super) fn flip_staged(entry: &mut Entry, on: bool, touched: &mut Vec<PathBuf
         });
         entry.staged = None;
         touched.push(entry.path.clone());
-        // 改名的文件，原来的路径一并移出暂存区。
-        touched.extend(entry.from.clone());
+        // 仅暂存侧改名时一并取消原路径的暂存；工作区侧改名保留在磁盘上。
+        if staged == Change::Renamed {
+            touched.extend(entry.from.clone());
+        }
     }
 }
 

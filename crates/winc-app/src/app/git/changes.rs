@@ -1,8 +1,9 @@
 //! 编辑区行号栏中的改动标记：与基准逐行比较，新增、修改的行在行号右侧显示细色条，删除处显示
 //! 小三角；点击标记弹出卡片，提供原内容、回滚和显示差异。
 //!
-//! 基准是文件在 `HEAD` 中的内容；文件不在仓库或 `HEAD` 中、且开启了「标记未保存的修改」时，改为
-//! 磁盘上已保存的内容（[`BaseKind`]）。基准在首次使用时于后台读取，按文档编码解码。改动按文档版本号
+//! 基准是文件在暂存区中的内容，暂存区里没有时（尚未暂存的新文件、冲突中的文件）取 `HEAD` 中的内容；
+//! 文件不在仓库中、且开启了「标记未保存的修改」时，改为磁盘上已保存的内容（[`BaseKind`]）。基准在首次使用时
+//! 于后台读取，按文档编码解码；`HEAD` 或暂存区变化时作废。改动按文档版本号
 //! 缓存，文本变化时在后台重新计算；回滚、跳转和打开卡片需要准确的行号，标记不是最新时当场计算。
 //! 绘制由 `view/git/changes.rs` 完成。
 
@@ -196,6 +197,8 @@ pub(crate) struct LineChanges {
     /// 基准对应的 `HEAD` 提交号；变化时基准作废。
     oid: Option<String>,
     /// 基准编号，每作废一次加 1；作废前发出的请求送达时据此丢弃。
+    /// 基准对应的暂存区状态（见 [`staged_fingerprint`]）；变化时基准作废。
+    staged: u64,
     epoch: u64,
     marks: HashMap<DocumentId, Marks>,
     /// 正在后台重新计算的文档及其版本号；同一文档同一时刻只计算一次。
@@ -213,6 +216,22 @@ pub(crate) struct LineChanges {
     saved_results: (Sender<SavedFetched>, Receiver<SavedFetched>),
 }
 
+/// 暂存区的指纹：各文件在暂存区中与工作区中的状态。
+///
+/// 暂存区被改动后状态通常在文件层面区分不出（原来就是 `Modified`），界面改动暂存区时另行作废
+/// （见 [`LineChanges::index_changed`]）；这里覆盖在其他程序中执行 `git add` 等情况。
+pub(in crate::app) fn staged_fingerprint(status: &winc_editor::git::Status) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    status.entries.len().hash(&mut hasher);
+    for entry in &status.entries {
+        entry.path.hash(&mut hasher);
+        let code = |change: Option<winc_editor::git::Change>| change.map_or(' ', |c| c.letter());
+        (code(entry.staged), code(entry.unstaged)).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 #[cfg(test)]
 impl LineChanges {
     /// 返回完成读取的 Git 基准数。
@@ -227,6 +246,7 @@ impl Default for LineChanges {
             bases: HashMap::new(),
             pending: HashSet::new(),
             oid: None,
+            staged: 0,
             epoch: 0,
             marks: HashMap::new(),
             computing: HashMap::new(),
@@ -270,6 +290,22 @@ impl LineChanges {
     /// 在文件 `path` 不再有打开的文档时释放其基准，再次打开时重新读取。
     ///
     /// 正在读取的基准送达后同样丢弃。
+    /// 暂存区中的内容被改动：作废 `paths` 的基准，并让已算出的改动全部失效。
+    ///
+    /// 基准编号加 1：作废前发出的基准读取、改动计算请求送达时据此丢弃；下次绘制时重新读取这些文件的
+    /// 基准，其余文件的基准保持不变。
+    pub(in crate::app) fn index_changed(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            self.bases.remove(&path);
+            self.pending.remove(&path);
+        }
+        self.marks.clear();
+        self.computing.clear();
+        self.popup = None;
+        self.preview = None;
+        self.epoch += 1;
+    }
+
     pub(super) fn forget_base(&mut self, path: &std::path::Path) {
         self.bases.remove(path);
         self.pending.remove(path);
@@ -279,6 +315,14 @@ impl LineChanges {
     pub(super) fn head_is(&mut self, oid: Option<&str>) {
         if self.oid.as_deref() != oid {
             self.oid = oid.map(str::to_owned);
+            self.forget();
+        }
+    }
+
+    /// 记录暂存区当前的状态指纹（[`staged_fingerprint`]）；与基准所取自的版本不同时作废基准。
+    pub(super) fn staged_is(&mut self, staged: u64) {
+        if self.staged != staged {
+            self.staged = staged;
             self.forget();
         }
     }
@@ -522,10 +566,20 @@ impl App {
         let sender = self.git.changes.results.0.clone();
         let epoch = self.git.changes.epoch;
         self.spawn_git(UserEvent::GitBase, move |tool| {
+            // 暂存区里没有这个文件（还没暂存的新文件、冲突中的文件）时与 `HEAD` 比较：冲突中的文件没有单一的
+            // 暂存区版本，`HEAD` 中的内容正是合并开始的地方。
             let text = tool
                 .ok()
-                .and_then(|git| git.head_content(&root, &path, &Cancel::default()).ok())
-                .flatten()
+                .and_then(|git| {
+                    git.index_content(&root, &path, &Cancel::default())
+                        .ok()
+                        .flatten()
+                        .or_else(|| {
+                            git.head_content(&root, &path, &Cancel::default())
+                                .ok()
+                                .flatten()
+                        })
+                })
                 .filter(|bytes| bytes.len() as u64 <= LARGE_FILE && !looks_binary(bytes))
                 .map(|bytes| Arc::from(decode_known(&bytes, encoding)));
             let _ = sender.send(Fetched { path, epoch, text });

@@ -853,6 +853,9 @@ impl App {
         });
         self.git.summaries_changed();
         if let (Some(status), Some(root)) = (known, self.git.root.as_deref()) {
+            self.git
+                .changes
+                .staged_is(changes::staged_fingerprint(&status));
             self.git.changes.head_is(status.oid.as_deref());
             self.git.commit.head_is(status.oid.as_deref());
             self.git.decorations = status.decorations(root);
@@ -1118,6 +1121,9 @@ impl App {
                             })
                     });
                     let moved = std::mem::take(&mut self.git.logs_outdated) || moved;
+                    self.git
+                        .changes
+                        .staged_is(changes::staged_fingerprint(&status));
                     self.git.changes.head_is(status.oid.as_deref());
                     self.git.commit.head_is(status.oid.as_deref());
                     self.git.decorations = status.decorations(&outcome.root);
