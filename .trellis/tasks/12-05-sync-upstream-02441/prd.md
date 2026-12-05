@@ -1,14 +1,17 @@
-# 同步上游 v0.2.441：补齐 11-30 积压后按功能移植
+# 同步上游 v0.2.441：先对齐独立 crate 基线再按功能移植
 
 ## Goal
 
-把 `upstream/main` `fcd78edf`（v0.2.441）中不触碰 F01–F21、不依赖上游多窗口结构的提交按功能逐条移植到 fork `dev`。前置条件是 11-30 阶段 2–4（v0.1.970→v0.2.145 的 A 类批次）先合回 `dev`。整仓合并预演 141 个冲突文件且承载自有功能，本轮不采用。
+把 `upstream/main` `fcd78edf`（v0.2.441）中不触碰 F01–F21、不依赖上游多窗口结构的改动带到 fork `dev`。独立 crate 先整体对齐基线（A 组取 v0.2.441，B 组取 `d970d730^`），再按功能逐条移植 `winc-app` 侧改动。整仓合并预演 141 个冲突文件且承载自有功能，本轮不采用。
 
 ## Requirements
 
-1. 前置：11-30 阶段 2–4 合回 `dev`
-   - 按 `.trellis/tasks/11-30-sync-upstream-02145/implement.md` 的 2.x–4.x 完成，门禁通过后再开始本任务的移植。
-   - 本任务不重复执行 11-30 的批次；用户改由本任务承担时，按 11-30 的清单执行并在本任务记录。
+1. 前置：独立 crate 基线对齐（阶段 0）
+   - fork 独立 crate 的真实基线是 `e7d6fefb`，与 v0.1.970 相差 301 条提交；11-30 阶段 2–4 的逐条移植无法成立，其 crate 侧由本阶段覆盖，winc-app 侧并入本任务批次 A。
+   - 不依赖渲染器的 crate（`winc-core`、`winc-editor`、`winc-pty`、`winc-backend`、`winc-config`、`winc-search`、`winc-server`、`winc-syntax`、`winc-vim`、`winc-watch`、`winc-version`、`winc-emoji`、新建 `winc-lsp`、`xtask`）整 crate 镜像到 `fcd78edf`。
+   - 依赖渲染器的 crate（`winc-render`、`winc-preview`、`winc-typeset`）整 crate 镜像到 `d970d730^`；上游自 `d970d730` 起改用 crates.io `cpui-render`，fork 保留自己的 `winc-render`，此后的预览／排版改进登记为缺口。
+   - fork 改动过的 crate 文件以 `e7d6fefb` 为基线三方合并，F17 `test_util.rs::quiet` 保留。
+   - 镜像后 `winc-app` 的调用侧按上游同期 hunk 修正；承载 F 的文件只改调用侧。
 2. 范围与分类
    - `v0.2.145..v0.2.441` 的 298 条非合并提交逐条分类：可移植／同文件迁就／依赖上游窗口结构／与自有功能重叠／排除登记，写入 `merge-report.md`。
    - 路径初分作为起点：A 类 48 条（只改独立 crate）、B 类 100 条（改 winc-app／i18n 但不碰 F 实现文件）、C 类 150 条（触碰 F 实现文件，含 17 条仅 CI／发布工作流）。

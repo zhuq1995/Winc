@@ -4,7 +4,8 @@
 
 | 层 | 本轮处理 | 依据 |
 | --- | --- | --- |
-| 独立 crate（`winc-lsp` 新建、`winc-editor`、`winc-syntax`、`winc-preview`、`winc-pty`、`winc-typeset`、`winc-render`、`winc-config`、`winc-core`） | A 类 40 条逐条移植；`winc-lsp` 整目录取上游 | 不含 F 实现 |
+| A 组 crate（不依赖渲染器：`winc-core`、`winc-editor`、`winc-pty`、`winc-backend`、`winc-config`、`winc-search`、`winc-server`、`winc-syntax`、`winc-vim`、`winc-watch`、`winc-version`、`winc-emoji`、新建 `winc-lsp`、`xtask`） | 阶段 0 整 crate 镜像到 `upstream/main`；fork 改动过的文件按 `e7d6fefb` 为基线三方合并 | 不含 F 实现（F17 除外，三方合并保留）；探测 142 个 winc-app 编译错误随阶段 0 修完 |
+| B 组 crate（依赖渲染器：`winc-render`、`winc-preview`、`winc-typeset`） | 阶段 0 整 crate 镜像到 `d970d730^`；fork 的 `winc-render` emoji 改动三方合并 | 上游 `d970d730` 起改用 crates.io `cpui-render` 并删除 `winc-render`，fork 保留自己的 `winc-render`；此后预览／排版改进登记为缺口 E07 |
 | `winc-app`／`winc-i18n` 非区文件（编辑器命令、Git 参数与批量读取、视图、设置页、i18n） | B 类 108 条逐条移植，只取不重叠 hunk | 不触碰 F 文件 |
 | F 实现文件（`winc.rs`、`app.rs`、`lifecycle/*`、`input/mouse/*`、`input/context_menu/*`、`git/commit/*`、`git/branch*`、`settings.rs`、`view/workspace/panel.rs`、`terminal.rs`、`theme.rs`、`workspace/*`、`locales/*/{workspace,git}.ftl`） | C 类逐 hunk：F 所在 hunk 保留 fork，其余取上游 | 红线「自有功能优先」 |
 | 上游多窗口结构（E02） | 不取，登记 | 一窗口一 `App` 与 fork 单窗口多项目不兼容 |
@@ -20,27 +21,29 @@
    ```
 
    `.rej` 文件逐个手工落地；同文件迁就时先删掉与 F 重叠的 hunk 再 apply。不用 `cherry-pick`：分叉基线上会把上游其他提交一并带入。
-2. 整文件取上游只用于确认不含 F 实现的文件（`winc-lsp` 目录、独立 crate 的新文件）；先 `git diff --name-status` 列出，再 `git checkout fcd78edf -- <path>`，并对照保留表说明原有 fork 差异如何落地。
-3. 每条提交落地后跑该 crate 的 `cargo test -p <crate>`；每批结束跑全量门禁。
-4. 提交说明写目标 SHA、取舍、触碰的 F 编号与检查结果。
+2. 阶段 0 用整 crate 镜像代替逐条提交：对 A／B 组目录 `git diff --name-only HEAD <target> -- <dir>` 列出差异，目标存在的文件 `git checkout <target> -- <path>`，目标已删除的文件 `git rm`；workspace `Cargo.toml` 取 A 组目标版本，再加回 `winc-render` 路径依赖与 `license = "GPL-3.0-or-later"`。
+3. fork 改动过的 crate 文件（`git diff --name-only e7d6fefb dev -- crates ':!crates/winc-app' ':!crates/winc-i18n'`）逐个 `git merge-file -p <fork> <e7d6fefb> <target>`：结果等于目标版本的直接取目标（fork 改动是早先移植的上游内容）；无冲突且多出内容的保留合并结果并登记；有冲突的手工处理。fork 独有的 F17（`winc-editor/src/test_util.rs::quiet`）按此保留。
+4. 镜像后 `cargo check -p winc-app --all-targets` 的错误按上游同期的 winc-app hunk 修正；承载 F 的文件只改调用侧，不整文件覆盖。
+5. 每条提交落地后跑该 crate 的 `cargo test -p <crate>`；每批结束跑全量门禁。
+6. 提交说明写目标 SHA、取舍、触碰的 F 编号与检查结果。
 
 ## 3. 顺序与依赖
 
 ```text
-11-30 阶段 2–4（v0.1.970→v0.2.145 A 类批次）合回 dev
-  └─ feat/upstream-02441-port 从 dev 建
-       ├─ 批次 A1  winc-lsp crate（2500985e → a44dcadf → c12e1df0 → 9c533a36）
-       ├─ 批次 A2  winc-editor / winc-syntax / winc-preview / winc-pty / winc-typeset 其余 A 类
-       ├─ 批次 B1  编辑器命令与视图
-       ├─ 批次 B2  Git 参数处理（02630e3e、39de84e6、e47c4e9d）与批量读取（7db3991d、f7f71047、4eab7062）
-       ├─ 批次 B3  LSP 编辑器侧（59b0c8ed、866b6e0c、f01098d9、384aa212、4e603c95）
-       ├─ 批次 C1  Git log／compare／分支菜单／终端 dock／主题／设置页／i18n（非窗口类）
-       ├─ 批次 C2a LSP 在 winc-app 的接入：以 c4ac2ba0^（630484be）的每 App 形态取 app/lsp.rs、app/lsp/*、view/lsp.rs、lsp.ftl，再逐 hunk 接入 app.rs／lifecycle／input／keymap／settings
-       ├─ 批次 C2b c4ac2ba0 之后的 LSP 提交（465b1be5、a2e301e9、db8350c0、da2439ef 等）逐 hunk 移植到 C2a 形态；hub.rs 不取
-       └─ 登记暂缓：d966bb1c、b54f5000、c4ac2ba0、b34a24eb、ef7c443e
+feat/upstream-02441-port 从 dev 建
+  ├─ 阶段 0   A 组 crate 镜像到 upstream/main（fcd78edf）、B 组镜像到 d970d730^；修 winc-app 调用侧；全量门禁
+  ├─ 批次 A   A 类 40 条中 winc-app 侧尚未随阶段 0 落地的 hunk
+  ├─ 批次 B1  编辑器命令与视图
+  ├─ 批次 B2  Git 参数处理（02630e3e、39de84e6、e47c4e9d）与批量读取（7db3991d、f7f71047、4eab7062）
+  ├─ 批次 B3  LSP 编辑器侧（59b0c8ed、866b6e0c、f01098d9、384aa212、4e603c95）
+  ├─ 批次 C1  Git log／compare／分支菜单／终端 dock／主题／设置页／i18n（非窗口类）
+  ├─ 批次 C2a LSP 在 winc-app 的接入：以 c4ac2ba0^（630484be）的每 App 形态取 app/lsp.rs、app/lsp/*、view/lsp.rs、lsp.ftl，再逐 hunk 接入 app.rs／lifecycle／input／keymap／settings
+  ├─ 批次 C2b c4ac2ba0 之后的 LSP 提交（465b1be5、a2e301e9、db8350c0、da2439ef 等）逐 hunk 移植到 C2a 形态；hub.rs 不取
+  └─ 登记暂缓：d966bb1c、b54f5000、c4ac2ba0、b34a24eb、ef7c443e
 ```
 
-- B 类提交以 v0.2.145 代码状态为基线，先补 11-30 阶段 2–4 可减少 hunk 冲突。
+- 阶段 0 的依据：fork 独立 crate 的真实基线是 `e7d6fefb`，11-30 阶段 2–4 的逐条移植在 `e7d6fefb..v0.1.970` 缺口上无法成立（`.trellis/tasks/11-30-sync-upstream-02145/research-baseline-gap.md`）；11-30 阶段 2–4 的 crate 侧由阶段 0 覆盖，winc-app 侧并入批次 A。
+- B 类提交以阶段 0 之后的 crate 状态为基线。
 - LSP 系列内部保持上游提交顺序；C2 放在 C1 之后，使非窗口类改动先稳定。
 
 ## 4. 与 fork 架构的接口

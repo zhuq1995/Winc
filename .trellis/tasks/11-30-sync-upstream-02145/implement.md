@@ -29,6 +29,8 @@
 
 ## 阶段 2 A 类第 1–4 批
 
+2026-12-05：第 1 批执行到第 8 条时发现 fork 独立 crate 的基线是 `e7d6fefb` 而非 v0.1.970（见 `research-baseline-gap.md`），依赖缺口的提交无法单独落地。用户决定改由 `12-05-sync-upstream-02441` 阶段 0 整 crate 对齐基线；本阶段 2–4 的 crate 侧随之覆盖，winc-app 侧并入 12-05 批次 A。第 1 批已落地的 6 条提交（分支 `feat/upstream-02145-port`）内容都包含在 v0.2.441 中，分支已删除。
+
 - [ ] 2.1 第 1 批 11 条（独立 crate 单点），每条 `cargo check -p <crate>`。
 - [ ] 2.2 第 2 批 12 条（终端/工作区/滚动），注意 `crates/winc-editor/src/document.rs` 顺序。
 - [ ] 2.3 第 3 批 4 条（PDF），全在 `crates/winc-preview/src/pdf/**`。

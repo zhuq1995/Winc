@@ -1,11 +1,17 @@
 # 执行计划：同步上游 v0.2.441
 
-固定值：`old_dev` = 11-30 阶段 2–4 合回后的 `dev` HEAD（建分支时记录）；`target` = `upstream/main` `fcd78edf`（v0.2.441）。
+固定值：`old_dev` = 建分支时的 `dev` HEAD；`target` = `upstream/main` `fcd78edf`（v0.2.441）；B 组 crate 的目标 = `d970d730^`（上游改用 `cpui-render` 之前的最后一个提交）；三方合并基线 = `e7d6fefb`。
 
-## 0. 前置
+## 0. 阶段 0：独立 crate 基线（用户 2026-12-05 决定：A 组直接取 v0.2.441，B 组取 `d970d730^` 并登记缺口）
 
-- [ ] 0.1 确认 11-30 阶段 2–4 已按 `.trellis/tasks/11-30-sync-upstream-02145/implement.md` 2.x–4.x 合回 `dev`，门禁通过；记录当时 `dev` HEAD。
-- [ ] 0.2 工作区干净：`git status --short --branch` 无输出。
+- [ ] 0.1 前置：工作区干净；`git switch -c feat/upstream-02441-port dev`；记录 `old_dev`；基线 `cargo test --workspace --no-fail-fast 2>&1 | tee target/baseline/test-02441.log`。
+- [ ] 0.2 A 组镜像到 `fcd78edf`：`crates/{winc-core,winc-editor,winc-pty,winc-backend,winc-config,winc-search,winc-server,winc-syntax,winc-vim,winc-watch,winc-version,winc-emoji,winc-lsp}` 与 `xtask`；目标存在的文件 `git checkout fcd78edf -- <path>`，目标已删除的 `git rm`。
+- [ ] 0.3 B 组镜像到 `d970d730^`：`crates/{winc-render,winc-preview,winc-typeset}`，同上。
+- [ ] 0.4 workspace `Cargo.toml` 取 `fcd78edf` 版本，加回 `winc-render = { path = "crates/winc-render" }` 与 `license = "GPL-3.0-or-later"`；`Cargo.lock` 由 cargo 重新解析。
+- [ ] 0.5 fork 改动过的 crate 文件三方合并（`git merge-file -p <fork> <e7d6fefb> <target>`）：等于目标的取目标；无冲突多出内容的保留并登记（预期 F17 `winc-editor/src/test_util.rs`）；冲突手工处理。结果写入 `research/crate-sync-merge.md`。
+- [ ] 0.6 `cargo check --workspace --all-targets`：修 winc-app 调用侧（探测 142 个错误、56 个文件），承载 F 的文件只改调用侧；每处引用上游同期 hunk 的提交 SHA。
+- [ ] 0.7 `cargo test --workspace --no-fail-fast` 与基线比较；失败按上游测试 hunk 修正；F01–F21 相关测试逐项对照。
+- [ ] 0.8 全量门禁（fmt、clippy、musl check）；更新 `fork-preservation.md`（登记 E07：`d970d730` 之后的 `winc-preview`／`winc-typeset`／渲染改进不取）与 `fork-features.md`；提交「chore(upstream): 独立 crate 基线对齐 v0.2.441」。
 
 ## 1. 研究与报告（只读，确认前不改代码）
 
@@ -16,7 +22,7 @@
 - [x] 1.5 F13 契约核对：菜单入口、忙碌可用、复制真实名称一致；上游多出与 `Rename`／`Delete` 同组及 `git-branch-copied` 提示，fork 测试 `branch_ops_are_grouped_with_separators` 断言独立分组 → 「上游等价（候选）」，分组取舍列入 1.7。
 - [x] 1.6 C2 研究 `research/c2-lsp-mount-points.md`：以 `c4ac2ba0^`（`630484be`）的每 `App` 形态为准，`hub.rs` 不取；fork 独有接入点为 F06 `finish_close`、F07 `advance_quit`、F01 `activate` 重置清单、`target_at` 判定顺序、workspace 依赖与 `catalog.rs` `FILES`；已写入 `design.md` 第 4 节。
 - [x] 1.7 待决项征询用户（2026-12-05）：① 品牌 `e5a577a3`／`29c77825` → 不取，登记 E06；② F20 `f710085c`、`4480c357`／`c97ca6f3`、`b0a57f6f`、`389a63be` → 全部不取，登记 E04 待决；③ F13 → 采用上游分组与提示，改「上游等价」；④ `a88d32b7` → 不取。决定写入 `fork-preservation.md`「用户决定」节与 `merge-report.md` 2.5。
-- [x] 1.8 **评审门**：用户回复「实施」确认方案 A；`54717e6c`／`43355d47` 工作流仓库条件按建议不取。下一步先执行 11-30 阶段 2–4（第 0 步前置），再回到第 2 步建分支。
+- [x] 1.8 **评审门**：用户回复「实施」确认方案 A；`54717e6c`／`43355d47` 工作流仓库条件按建议不取。执行 11-30 阶段 2 第 1 批时发现基线缺口（`11-30-sync-upstream-02145/research-baseline-gap.md`），用户改为先做本任务阶段 0（A 组直接取 v0.2.441，B 组取 `d970d730^` 并登记缺口）。
 
 ## 2. 建分支
 
@@ -25,8 +31,8 @@
 
 ## 3. 批次 A（独立 crate）
 
-- [ ] 3.1 A1 `winc-lsp`：`git diff --name-status v0.2.145 fcd78edf -- crates/winc-lsp` 确认全部为新增后 `git checkout fcd78edf -- crates/winc-lsp`；workspace `Cargo.toml` 取 `winc-lsp`、`globset`、`windows-sys = "0.59"` 条目，`crates/winc-app/Cargo.toml:70` 的本地 `windows-sys` 改为 `workspace = true` 并保留 feature 列表；`crates/winc-editor/Cargo.toml` 加 `winc-lsp.workspace = true`；取 `Cargo.lock` 对应 hunk；`cargo test -p winc-lsp`、`cargo check --target x86_64-unknown-linux-musl -p winc-lsp`。
-- [ ] 3.2 A2 其余 A 类（40 条减 A1）：按 `research/commit-tiers.md` 顺序逐条 `git diff <sha>^ <sha> -- <path>... | git apply --reject --whitespace=nowarn`，`.rej` 手工落地；每条 `cargo test -p <crate>`。
+- [x] 3.1 A1 `winc-lsp` 随阶段 0 的 A 组镜像落地（`crates/winc-lsp` 整目录、workspace 依赖、`winc-editor` 依赖）；`cargo test -p winc-lsp`、`cargo check --target x86_64-unknown-linux-musl -p winc-lsp` 在 0.8 执行。
+- [ ] 3.2 A2 其余 A 类的 crate 侧随阶段 0 落地；剩余 winc-app 侧 hunk 按 `research/commit-tiers.md` 顺序逐条 `git diff <sha>^ <sha> -- crates/winc-app/... | git apply --reject --whitespace=nowarn`，`.rej` 手工落地；每条 `cargo test -p winc-app -- <module>`。
 - [ ] 3.3 A 批门禁：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --no-fail-fast`，与 `target/baseline/test-02441.log` 比对。
 - [ ] 3.4 更新保留表中独立 crate 相关行；提交。
 
