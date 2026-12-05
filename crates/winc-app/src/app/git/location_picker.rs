@@ -633,6 +633,7 @@ impl App {
         if !winc_backend::is_remote(path) {
             menu.push(MenuEntry::Item(MenuCommand::LocationReveal, true));
         }
+        menu.push(MenuEntry::Item(MenuCommand::LocationCopyName, true));
         // 只有工作树可以在此窗口中打开；当前所在的工作树该项不可用。
         if tree.is_some() {
             let here = self.git.root.as_deref() == Some(path);

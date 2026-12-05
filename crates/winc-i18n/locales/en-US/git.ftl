@@ -570,6 +570,7 @@ git-location-main-worktree = Main worktree
 git-location-only-one = This folder has only one repository and worktree
 git-location-this-window = Open in This Window
 git-location-new-window = Open in New Window
+git-location-copy-name = Copy Worktree Name
 git-location-remove = Remove Worktree…
 git-location-prune = Prune Stale Worktrees
 git-location-forget = Remove from List

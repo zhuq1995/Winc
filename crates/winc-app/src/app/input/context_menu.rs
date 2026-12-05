@@ -256,6 +256,8 @@ pub enum MenuCommand {
     LocationNewWindow,
     /// 位置选择器的操作菜单：在系统的文件管理器里显示。
     LocationReveal,
+    /// 位置选择器的操作菜单：复制工作树的目录名。
+    LocationCopyName,
     /// 位置选择器的操作菜单：把这个工作树的分支合并到当前分支。
     LocationMerge,
     /// 位置选择器的操作菜单：移除这个工作树。
@@ -785,6 +787,7 @@ impl MenuCommand {
             MenuCommand::LocationThisWindow => t!("git-location-this-window"),
             MenuCommand::LocationNewWindow => t!("git-location-new-window"),
             MenuCommand::LocationMerge => t!("git-branch-merge-into-current"),
+            MenuCommand::LocationCopyName => t!("git-location-copy-name"),
             MenuCommand::LocationRemove => t!("git-location-remove"),
             // 文字来自当时的分支和位置（`App::menu_label`）。
             MenuCommand::StatusPlace(_) => "",

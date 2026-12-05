@@ -525,6 +525,10 @@ impl App {
                 }
                 MenuCommand::LocationNewWindow => self.open_in_new_window(&path),
                 MenuCommand::LocationReveal => self.reveal_in_file_manager(&path),
+                MenuCommand::LocationCopyName => {
+                    let name = winc_editor::git::repo_name(&path);
+                    self.set_clipboard(name, false);
+                }
                 MenuCommand::LocationPrune => {
                     self.close_picker();
                     self.prune_worktrees();

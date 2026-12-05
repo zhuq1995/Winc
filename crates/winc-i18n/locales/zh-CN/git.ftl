@@ -461,6 +461,7 @@ git-location-main-worktree = 主工作树
 git-location-only-one = 当前目录只有一个仓库和工作树
 git-location-this-window = 在此窗口中打开
 git-location-new-window = 在新窗口中打开
+git-location-copy-name = 复制工作树名
 git-location-remove = 移除工作树…
 git-location-prune = 清理失效的工作树
 git-location-forget = 从列表中移除
