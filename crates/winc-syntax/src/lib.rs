@@ -1,20 +1,32 @@
-//! 语法高亮：按 [`Language`] 的规则表逐行做词法分析，跨行结构的状态记录在行首的 [`LineState`] 中。
+//! 语法高亮：按编译后的规则逐行做词法分析，跨行结构的状态记录在行首的 [`LineState`] 中。
 //!
 //! [`Highlighter`] 按文档逐行缓存行首状态，编辑后从修改行开始失效，绘制时只推算可见区域。
-//! 本 crate 不依赖绘制与主题：token 只标出类别，颜色由 `winc-render` 和 `winc-app` 决定。
+//! 本 crate 不依赖绘制与主题：token 只标出类别，颜色由 `winc-app` 决定。
 
+pub mod brackets;
+
+pub use brackets::{BracketPosition, Brackets, Guide, ParseContext, ParsedBracket};
+
+pub mod columns;
+mod dfa;
 mod lang;
 mod lexer;
 
 use std::ops::ControlFlow;
 
-use winc_core::text::{Lines, MAX_LINE_BYTES, MAX_LINE_CHARS};
+/// 着色时一行最多分析的字符数，见 [`winc_core::text::MAX_LINE_CHARS`]；调用方据此跳过更长的行。
+pub use winc_core::text::MAX_LINE_CHARS;
+use winc_core::text::{Lines, MAX_LINE_BYTES};
 
 pub use lang::{
-    BlockString, Heredocs, Interpolation, Language, Markup, RawStrings, Variables, detect,
-    detect_with_first_line, find, languages,
+    Language, by_id, detect, detect_with_first_line, find, languages, set_extension_languages,
+    unrecognized_extension,
 };
-pub use lexer::{LineState, Token, TokenKind, highlight_line};
+pub use lexer::{LineState, Token, TokenKind, highlight_line, highlight_text};
+
+/// 编译后规则数据的格式，供 `xtask` 编译语言定义时使用。
+#[doc(hidden)]
+pub use dfa::format as dfa_format;
 
 /// 一个文档的高亮状态：每行行首的词法状态缓存。
 ///
@@ -34,8 +46,6 @@ pub struct Highlighter {
     near: Vec<LineState>,
     /// `near` 第一项对应的行号（从 0 起）。
     near_from: usize,
-    /// 推算状态时复用的字符缓冲，避免每行分配。
-    chars: Vec<char>,
 }
 
 impl Highlighter {
@@ -46,7 +56,6 @@ impl Highlighter {
             states: vec![language.start_state()],
             near: Vec::new(),
             near_from: 0,
-            chars: Vec::new(),
         }
     }
 
@@ -80,7 +89,7 @@ impl Highlighter {
         let end = start + target.saturating_sub(start).min(budget);
 
         if end > start {
-            let (language, states, chars) = (self.language, &mut self.states, &mut self.chars);
+            let (language, states) = (self.language, &mut self.states);
 
             text.visit_short_lines(start, MAX_LINE_BYTES, |index, _, content| {
                 if index >= end {
@@ -88,12 +97,33 @@ impl Highlighter {
                 }
 
                 let state = states[states.len() - 1];
-                states.push(content.map_or(state, |line| scan(language, chars, line, state)));
+                states.push(content.map_or(state, |line| scan(language, line, state)));
                 ControlFlow::Continue(())
             });
         }
 
         self.states.get(target).copied()
+    }
+
+    /// 同 [`Self::state_at`]，但不写缓存；要推算的行数超过 `budget` 时返回 `None`。
+    pub fn peek_state(&self, text: &impl Lines, line: usize, budget: usize) -> Option<LineState> {
+        let target = line.min(text.line_count().saturating_sub(1));
+        if let Some(state) = self.known_state(target) {
+            return Some(state);
+        }
+        let start = self.states.len() - 1;
+        if target.saturating_sub(start) > budget {
+            return None;
+        }
+        let mut state = self.states[start];
+        text.visit_short_lines(start, MAX_LINE_BYTES, |index, _, content| {
+            if index >= target {
+                return ControlFlow::Break(());
+            }
+            state = content.map_or(state, |line| scan(self.language, line, state));
+            ControlFlow::Continue(())
+        });
+        Some(state)
     }
 
     /// 返回第 `line` 行行首的状态，从 `line` 之前 `lookback` 行处开始推算。
@@ -115,7 +145,7 @@ impl Highlighter {
                 LineState::Normal
             }];
         }
-        let (language, chars, near) = (self.language, &mut self.chars, &mut self.near);
+        let (language, near) = (self.language, &mut self.near);
         let from = self.near_from;
         if line >= from + near.len() {
             text.visit_short_lines(
@@ -126,7 +156,7 @@ impl Highlighter {
                         return ControlFlow::Break(());
                     }
                     let state = near[near.len() - 1];
-                    near.push(content.map_or(state, |line| scan(language, chars, line, state)));
+                    near.push(content.map_or(state, |line| scan(language, line, state)));
                     ControlFlow::Continue(())
                 },
             );
@@ -135,18 +165,16 @@ impl Highlighter {
     }
 }
 
-/// 推算第 `line` 行之后下一行行首的状态。
+/// 推算 `language` 中行首状态为 `state` 的一行 `line` 之后，下一行行首的状态（位于注释、字符串
+/// 中等）；高亮以外，大纲识别符号时也据此跳过注释和多行字符串。
 ///
-/// `chars` 是复用的字符缓冲，只取行首的 `MAX_LINE_CHARS` 个字符。超过该长度的行只扫描开头，
-/// 此时直接返回 `state`，避免截断位置落在字符串或块注释中间时后续整个文件都按字符串着色。
-fn scan(language: &Language, chars: &mut Vec<char>, line: &str, state: LineState) -> LineState {
-    chars.clear();
-    let mut all = line.chars();
-    chars.extend(all.by_ref().take(MAX_LINE_CHARS));
-    if all.next().is_some() {
+/// 超过 `MAX_LINE_CHARS` 个字符的行不分析，直接返回 `state`，避免截断位置落在字符串或块注释
+/// 中间时后续整个文件都按字符串着色。
+pub fn scan(language: &Language, line: &str, state: LineState) -> LineState {
+    if line.len() > MAX_LINE_CHARS && line.chars().nth(MAX_LINE_CHARS).is_some() {
         return state;
     }
-    lexer::scan_line(language, chars, state)
+    lexer::scan_line(language, line, state)
 }
 
 #[cfg(test)]

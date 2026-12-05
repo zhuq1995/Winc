@@ -289,6 +289,8 @@ impl Listener {
         Some(Askpass {
             program: std::env::current_exe().ok()?,
             endpoint: self.endpoint.clone(),
+            // fork 没有「在系统钥匙串里记住密码」，不把本程序配置为凭据助手。
+            credential_helper: false,
         })
     }
 }

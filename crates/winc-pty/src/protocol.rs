@@ -19,16 +19,16 @@ pub const MAGIC: [u8; 8] = *b"winc-pty";
 /// 协议版本号。
 ///
 /// 消息的格式每变化一次加一。
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 10;
 /// 一条消息的长度上限（字节，64 MiB）。
 ///
 /// 超过上限的消息视为对方出错并断开连接，避免一个错误的长度使对端分配数 GB 内存。
-/// 经验值：取 64 MiB 是为了容纳整屏加回滚缓冲的分段内容（见 [`FromHelper::History`]）。
+/// 64 MiB 容纳整屏加回滚缓冲的分段内容（见 [`FromHelper::History`]）。
 const MAX_MESSAGE: usize = 64 << 20;
 /// 收发缓冲空闲时保留的最大容量（字节，1 MiB）。
 ///
 /// 一次回滚缓冲的回答可达数 MB，之后的消息通常只有几 KB；缓冲用空时容量超过该值即收缩到该值，
-/// 两个进程都不再长期占用峰值容量。经验值：平时的帧和输入都远小于该值，不会反复收缩、扩张。
+/// 两个进程都不再长期占用峰值容量。平时的帧和输入都远小于该值，不会反复收缩、扩张。
 pub const IDLE_BUFFER: usize = 1 << 20;
 
 /// 颜色：默认色、256 色表里的一项（0–15 是主题的 16 色），或真彩色。
@@ -235,10 +235,10 @@ pub struct Cursor {
     pub row: u16,
     /// 第几格（从 0 起，按格计）。
     pub col: u16,
-    /// 形状。
-    pub shape: CursorShape,
-    /// 程序要求闪烁。
-    pub blink: bool,
+    /// 程序指定的形状，未指定时使用主程序的设置。
+    pub shape: Option<CursorShape>,
+    /// 程序指定的闪烁状态，未指定时使用主程序的设置。
+    pub blink: Option<bool>,
     /// 程序要求显示（DECTCEM）。
     pub visible: bool,
 }
@@ -311,6 +311,8 @@ pub struct Frame {
     pub keyboard: u8,
     /// 回滚缓冲里现有的行：绝对行号 `history.0..history.1`，按 [`ToHelper::History`] 取。
     pub history: (u64, u64),
+    /// 最近一次清屏时回滚缓冲末尾的绝对行号：此前的行在改尺寸时不拉回屏幕。
+    pub cleared: u64,
 }
 
 /// 命令块某一段开始的位置（OSC 133）。
@@ -350,6 +352,27 @@ pub enum Event {
     Link(u16, String),
     /// shell 集成的命令边界标记。
     Command(CommandMark),
+    /// 远端终端请求在本机打开目录或文件（OSC 777）。
+    Open {
+        /// 已经解开百分号转义的远端绝对路径。
+        path: Vec<u8>,
+        /// 目标在远端是目录。
+        directory: bool,
+        /// 行号，从 1 起；未指定时为 0。
+        line: u64,
+        /// 列号，从 1 起；未指定时为 0。
+        col: u64,
+    },
+}
+
+/// 是否为打开请求接受的远端路径：绝对路径，不含 `..` 段和控制字符。
+///
+/// 字节中的 ASCII 控制字符一律拒绝；能按 UTF-8 解码时同样拒绝 C1 等其他控制字符。
+pub fn is_remote_open_path(path: &[u8]) -> bool {
+    path.starts_with(b"/")
+        && !path.split(|&b| b == b'/').any(|part| part == b"..")
+        && !path.iter().any(u8::is_ascii_control)
+        && !std::str::from_utf8(path).is_ok_and(|s| s.chars().any(char::is_control))
 }
 
 /// 一个命令块：提示符、用户输入的命令和命令输出。
@@ -524,7 +547,7 @@ pub enum ToHelper {
     Theme(Theme),
     /// 结束终端里的程序但保留终端：挂断它的进程组，到期仍未退出时强制结束。
     ///
-    /// 内容和回滚缓冲保留到 [`ToHelper::Close`]，退出时照常发 [`FromHelper::Exited`]。
+    /// 内容和回滚缓冲保留到 [`ToHelper::Close`]，退出时仍然发送 [`FromHelper::Exited`]。
     Stop {
         /// 标签号。
         tab: u16,
@@ -613,9 +636,22 @@ pub enum FromHelper {
     Failed {
         /// 标签号。
         tab: u16,
-        /// 原因，给用户看。
-        message: String,
+        /// 失败的原因；给用户看的文字由主程序按界面语言写出。
+        reason: StartFailure,
+        /// 要启动的程序。
+        program: String,
+        /// 系统给出的错误说明；[`StartFailure::NotFound`] 时为空。
+        error: String,
     },
+}
+
+/// 新建终端失败的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartFailure {
+    /// 找不到要启动的程序。
+    NotFound,
+    /// 程序没有启动起来：无法打开伪终端、系统拒绝等。
+    Refused,
 }
 
 /// 解码失败：对方发来的数据不合法，只能断开连接。

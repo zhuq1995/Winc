@@ -302,7 +302,7 @@ fn a_read_only_right_side_selects_and_copies_like_the_left() {
         side("let old = 1;\n"),
         side("let fresh = 2;\nlet more = 3;\n"),
     );
-    app.editor.show_diff_in(None, "main.rs", view);
+    app.editor.show_diff_in(None, "main.rs", view, None);
     paint(&mut app);
 
     let at = |app: &App, side: usize, line: usize, col: usize, gutter: bool| {
@@ -456,7 +456,7 @@ fn word_highlights_keep_distinct_colors_in_the_editor_and_both_diff_panes() {
     let old = DiffSide::new("old", text, None, language);
     let new = DiffSide::new("new", text, None, language);
     app.editor
-        .show_diff_in(None, "short.rs", DiffView::new(old, new));
+        .show_diff_in(None, "short.rs", DiffView::new(old, new), None);
     let view = app
         .editor
         .active_mut()
@@ -498,7 +498,8 @@ fn word_highlights_keep_distinct_colors_in_the_editor_and_both_diff_panes() {
     let new = DiffSide::new("worktree", text, source_path, language);
     let mut view = DiffView::new(old, new);
     view.editing = true;
-    app.editor.show_diff_in(None, "short.rs (worktree)", view);
+    app.editor
+        .show_diff_in(None, "short.rs (worktree)", view, None);
     assert!(app.on_shortcut(toggle), "工作区差异使用右侧文件的光标");
     assert_eq!(app.word_highlights.len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -513,7 +514,7 @@ fn stepping_on_a_read_only_side_shows_the_caret_there() {
     let language = winc_syntax::detect("main.rs");
     let side = |text: &str| DiffSide::new("abc1234", text, None, language);
     let view = DiffView::new(side("one\ntwo\nthree\n"), side("one\nTWO\nthree\n"));
-    app.editor.show_diff_in(None, "main.rs", view);
+    app.editor.show_diff_in(None, "main.rs", view, None);
     paint(&mut app);
     // 不是日志或提交视图打开的差异：没有文件可切换，也不显示按钮。
     assert!(!app.diff_steps_files());

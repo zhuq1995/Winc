@@ -296,7 +296,7 @@ fn auto_save_writes_on_switching_tabs_and_leaving_the_window() {
         .position(|d| d.path.as_deref() == Some(&*a));
 
     // 开启自动保存：切换离开时保存，且不在状态栏提示。
-    app.config.auto_save = Some(true);
+    app.config.auto_save = Some(winc_config::AutoSave::OnFocusChange);
     app.status.message = None;
     app.activate_tab(a_index.unwrap());
     app.run(Command::Insert("y".into()));
@@ -395,7 +395,7 @@ fn editorconfig_sets_indentation_and_tidies_on_save() {
     );
 
     // 自动保存：光标所在行可能正在输入，不删除该行的行尾空白。
-    app.config.auto_save = Some(true);
+    app.config.auto_save = Some(winc_config::AutoSave::OnFocusChange);
     let ids: Vec<DocumentId> = app.editor.documents.iter().map(|d| d.id).collect();
     app.auto_save(&ids);
     assert_eq!(read(), "def run():\n    return 1\nx = 2  \n");
@@ -636,7 +636,7 @@ fn bookmarks_jump_list_and_survive_closing_and_restarting() {
 #[test]
 fn other_encodings_can_be_reopened_and_saved_from_the_status_bar() {
     use winc_editor::Encoding;
-    use winc_editor::encoding::CHOICES;
+    use winc_editor::encoding::{CHOICES, label};
 
     let dir = std::env::temp_dir().join(format!("winc-encoding-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -657,7 +657,7 @@ fn other_encodings_can_be_reopened_and_saved_from_the_status_bar() {
     // 检测为简体中文，状态栏显示 GB18030：猜测为 GBK 时按其超集 GB18030 记录，
     // 保存时四字节的字符也能写回；该项可点击。
     paint(&mut app);
-    assert_eq!(app.editor.active().unwrap().encoding.label(), "GB18030");
+    assert_eq!(label(app.editor.active().unwrap().encoding), "GB18030");
     assert!(
         app.hits
             .status

@@ -142,9 +142,9 @@ impl App {
                         let new_tab = (self.git.log.preview)
                             .and_then(|id| self.editor.document(id))
                             .is_none();
-                        let index = self
-                            .editor
-                            .show_diff_in(self.git.log.preview, &title, *view);
+                        let index =
+                            self.editor
+                                .show_diff_in(self.git.log.preview, &title, *view, None);
                         self.git.log.preview = Some(self.editor.documents[index].id);
                         self.select_log_diff(source, file);
                         if new_tab {

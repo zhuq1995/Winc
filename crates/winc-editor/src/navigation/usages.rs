@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use ropey::Rope;
-use winc_syntax::{Highlighter, Language, Markup, Token, TokenKind};
+use winc_syntax::{Highlighter, Language, Token, TokenKind};
 
 use super::definition::{Finder, is_text};
 use super::symbols::{self, SymbolKind};
@@ -172,7 +172,7 @@ impl Filter {
             return vec![false; matches.len()];
         }
         // 样式表的类名、id 写在 HTML 的属性值里，这类语言中字符串里的名字同样是用法。
-        let strings_count = self.origin.stylesheet || self.origin.markup != Markup::None;
+        let strings_count = self.origin.names_in_strings;
         let kinds = token_kinds(text, language, matches);
         let mut line_text = String::new();
         matches
@@ -190,7 +190,7 @@ impl Filter {
                     Some(TokenKind::String) => !strings_count,
                     _ => false,
                 };
-                let defined = self.finder.definition_at(text, line, &line_text);
+                let defined = self.finder.definition_at(text, line, &line_text, language);
                 let elsewhere_defined = defined.is_some_and(|d| d.col == col);
                 self.is_name_at(&chars, col) && !in_text && !elsewhere_defined
             })
@@ -219,7 +219,9 @@ impl Filter {
                 }
                 line_text.clear();
                 line_text.extend(text.line(line).chunks());
-                self.finder.definition_at(text, line, &line_text).is_some()
+                self.finder
+                    .definition_at(text, line, &line_text, language)
+                    .is_some()
             })
             .collect()
     }

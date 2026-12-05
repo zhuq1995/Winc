@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+winc-emoji.workspace = true
 winc-backend.workspace = true
 winc-config.workspace = true
 winc-core.workspace = true
@@ -91,6 +92,10 @@ windows-sys = { version = "0.59", features = [
 arboard = { workspace = true, features = ["image-data"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 roxmltree.workspace = true
+[dev-dependencies]
+winc-backend = { workspace = true, features = ["test-support"] }
+winc-search.workspace = true
+
 
 [lints]
 workspace = true

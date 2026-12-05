@@ -3,6 +3,7 @@
 //! 与图片相同，只读当前标签；不在屏幕上的标签释放读好的表格（见 `release_hidden_pictures`）。
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::mpsc;
 
 use winc_editor::DocumentId;
@@ -66,9 +67,14 @@ impl App {
             let Some(rope) = doc.text().rope() else {
                 return;
             };
+            // 扩展名为 tsv、tab 时分隔符总是制表符，否则取第一行中出现最多的。
+            let tabs = path
+                .as_deref()
+                .and_then(Path::extension)
+                .is_some_and(|e| e.eq_ignore_ascii_case("tsv") || e.eq_ignore_ascii_case("tab"));
             let text = rope.to_string();
             Box::new(move || {
-                let sheet = table::read_delimited(&text, path.as_deref());
+                let sheet = table::read_delimited(&text, tabs);
                 Ok(Table {
                     sheets: vec![sheet],
                 })
@@ -123,7 +129,7 @@ impl App {
         } else if dx.abs() > dy.abs() {
             view.scroll.0 = (view.scroll.0 - dx).clamp(0.0, max_x);
         } else {
-            view.scroll.1 = (view.scroll.1 - dy).clamp(0.0, max_y);
+            view.scroll.1 = (view.scroll.1 - f64::from(dy)).clamp(0.0, max_y);
         }
         self.request_redraw();
     }
@@ -263,7 +269,7 @@ impl App {
             return false;
         };
         let sheet = &table.sheets[sheet];
-        let (rows, columns) = (sheet.rows.len(), sheet.columns);
+        let (rows, columns) = (sheet.row_count(), sheet.columns);
         if rows == 0 || columns == 0 {
             return false;
         }
@@ -335,7 +341,7 @@ impl App {
     pub(crate) fn table_select_all(&mut self) {
         let (rows, columns) = self
             .active_sheet()
-            .map(|(table, sheet)| (table.sheets[sheet].rows.len(), table.sheets[sheet].columns))
+            .map(|(table, sheet)| (table.sheets[sheet].row_count(), table.sheets[sheet].columns))
             .unwrap_or_default();
         if rows > 0 && columns > 0 {
             self.set_table_selection((0, 0), (rows - 1, columns - 1), false);
@@ -352,7 +358,7 @@ impl App {
             return;
         };
         let sheet = &table.sheets[sheet];
-        if sheet.rows.is_empty() || sheet.columns == 0 {
+        if sheet.row_count() == 0 || sheet.columns == 0 {
             return;
         }
         let area = sheet.cover_merges(Area::spanning(view.selection.0, view.selection.1));
@@ -369,8 +375,8 @@ impl App {
 pub(crate) struct TableLayout {
     /// 底部各张工作表标签的矩形，按工作表的顺序。
     pub(crate) sheets: Vec<Rect>,
-    /// 横向、纵向的最大滚动距离（逻辑像素）。
-    pub(crate) max_scroll: (f32, f32),
+    /// 横向、纵向的最大滚动距离（逻辑像素）。纵向用 `f64`：行数很多时总高度超出 `f32` 能精确表示的范围。
+    pub(crate) max_scroll: (f32, f64),
     /// 表格所在的区域：编辑区，或分栏时的右边。
     pub(crate) area: Rect,
     /// 当前格的卡片；没有显示时宽高为 0。
@@ -417,7 +423,7 @@ impl TableLayout {
     ///
     /// `scroll` 是表格的滚动位置（逻辑像素）；点不在表格上时返回 `None`，`clamp` 时表格之外的
     /// 点算作最近的一格（拖选时鼠标移出表格）。
-    pub(crate) fn hit(&self, x: f32, y: f32, scroll: (f32, f32), clamp: bool) -> Option<TableHit> {
+    pub(crate) fn hit(&self, x: f32, y: f32, scroll: (f32, f64), clamp: bool) -> Option<TableHit> {
         let (rows, columns) = self.size;
         if rows == 0 || columns == 0 || self.row_h <= 0.0 {
             return None;
@@ -437,7 +443,8 @@ impl TableLayout {
             .partition_point(|&edge| edge <= cx)
             .saturating_sub(1)
             .min(columns - 1);
-        let row = (((y - self.body.y + scroll.1) / self.row_h).max(0.0) as usize).min(rows - 1);
+        let down = f64::from(y - self.body.y) + scroll.1;
+        let row = ((down / f64::from(self.row_h)).max(0.0) as usize).min(rows - 1);
         Some(match () {
             () if clamp => TableHit::Cell(row, column),
             () if in_header => TableHit::Column(column),
@@ -447,14 +454,14 @@ impl TableLayout {
     }
 
     /// 让第 `row` 行第 `column` 列完整显示时的滚动位置（从 `scroll` 出发，移动得最少）。
-    pub(crate) fn reveal(&self, (row, column): (usize, usize), scroll: (f32, f32)) -> (f32, f32) {
+    pub(crate) fn reveal(&self, (row, column): (usize, usize), scroll: (f32, f64)) -> (f32, f64) {
         let (Some(&left), Some(&right)) = (self.edges.get(column), self.edges.get(column + 1))
         else {
             return scroll;
         };
-        let top = row as f32 * self.row_h;
-        let bottom = top + self.row_h;
-        let fit = |start: f32, end: f32, at: f32, span: f32| {
+        let top = row as f64 * f64::from(self.row_h);
+        let bottom = top + f64::from(self.row_h);
+        let fit = |start: f64, end: f64, at: f64, span: f64| {
             if start < at {
                 start
             } else if end > at + span {
@@ -464,8 +471,14 @@ impl TableLayout {
             }
         };
         (
-            fit(left, right, scroll.0, self.body.w).clamp(0.0, self.max_scroll.0),
-            fit(top, bottom, scroll.1, self.body.h).clamp(0.0, self.max_scroll.1),
+            (fit(
+                left.into(),
+                right.into(),
+                scroll.0.into(),
+                self.body.w.into(),
+            ) as f32)
+                .clamp(0.0, self.max_scroll.0),
+            fit(top, bottom, scroll.1, self.body.h.into()).clamp(0.0, self.max_scroll.1),
         )
     }
 }

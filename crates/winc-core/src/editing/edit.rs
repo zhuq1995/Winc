@@ -5,6 +5,7 @@
 //! 恢复删除的文本。
 
 mod history;
+mod rebase;
 
 pub use history::*;
 
@@ -126,6 +127,9 @@ pub struct EditOptions<'a> {
     pub tag_indent: bool,
     /// 行注释前缀（不含缩进，例如 `//`、`#`）；语言没有行注释时为 `None`。
     pub line_comment: Option<&'a str>,
+    /// 块注释的开始和结束（例如 `/*` 和 `*/`）；没有行注释时切换注释改用它，语言也没有块注释时
+    /// 为 `None`。
+    pub block_comment: Option<(&'a str, &'a str)>,
     /// 单引号是否界定字符串（Python、JS 为真）。
     ///
     /// Rust 的单引号多用于生命周期，为假。
@@ -239,6 +243,23 @@ pub fn delete_to_line_start(text: &impl Lines, selection: Selection) -> Option<T
     delete_range(text, selection, from, pos)
 }
 
+/// 返回删除到行尾的事务。
+///
+/// 有选区时删除选区；光标已在行尾时删除换行符，与下一行相接。
+pub fn delete_to_line_end(text: &impl Lines, selection: Selection) -> Option<Transaction> {
+    if !selection.is_empty() {
+        return delete_range(text, selection, selection.from(), selection.to());
+    }
+    let pos = selection.head;
+    let end = text.line_end(text.line_of(pos));
+    let to = if pos >= end {
+        movement::next_grapheme(text, pos)
+    } else {
+        end
+    };
+    delete_range(text, selection, pos, to)
+}
+
 /// 返回向后删除一个字素（`word` 为真时删除一个词）的事务；有选区时删除选区。
 pub fn delete_forward(text: &impl Lines, selection: Selection, word: bool) -> Option<Transaction> {
     if !selection.is_empty() {
@@ -301,6 +322,33 @@ pub fn newline(text: &impl Lines, selection: Selection, options: &EditOptions<'_
 
     let mut transaction = replace_selection(text, selection, &inserted, EditKind::Other);
     transaction.after = Selection::point(caret);
+    transaction
+}
+
+/// 返回在选区覆盖的行下方（`below` 为真）或上方开一个新行的事务，光标移到新行，不拆分当前行。
+///
+/// 下方的新行同回车（[`newline`]）一样沿用缩进、必要时多缩进一级；上方的新行沿用当前行的缩进。
+pub fn open_line(
+    text: &impl Lines,
+    selection: Selection,
+    below: bool,
+    options: &EditOptions<'_>,
+) -> Transaction {
+    let (first, last) = selected_lines(text, selection);
+    let mut transaction = if below {
+        newline(text, Selection::point(text.line_end(last)), options)
+    } else {
+        let start = text.line_start(first);
+        let indent: String = (text.line_content(first).slice().chars())
+            .take_while(|&c| c == ' ' || c == '\t')
+            .collect();
+        let inserted = format!("{indent}{}", options.line_ending);
+        let mut transaction =
+            replace_selection(text, Selection::point(start), &inserted, EditKind::Other);
+        transaction.after = Selection::point(start + indent.chars().count());
+        transaction
+    };
+    transaction.before = selection;
     transaction
 }
 
@@ -532,15 +580,18 @@ pub fn outdent(
     Some(Transaction::new(changes, selection, after, EditKind::Other))
 }
 
-/// 返回切换行注释的事务；语言没有行注释，或覆盖的行都是空行时返回 `None`。
+/// 返回切换行注释的事务；语言没有注释，或覆盖的行都是空行时返回 `None`。
 ///
-/// 所有非空行都已注释时取消注释，否则在这些行的最小缩进处加上注释前缀。
+/// 所有非空行都已注释时取消注释，否则在这些行的最小缩进处加上注释前缀。语言没有行注释、只有
+/// 块注释（CSS、HTML）时改为切换块注释：选中的各行整体包进块注释，已经整体包着时去掉。
 pub fn toggle_comment(
     text: &impl Lines,
     selection: Selection,
     options: &EditOptions<'_>,
 ) -> Option<Transaction> {
-    let prefix = options.line_comment?;
+    let Some(prefix) = options.line_comment else {
+        return toggle_block_comment(text, selection, options.block_comment?);
+    };
     let (first, last) = selected_lines(text, selection);
     let trimmed = prefix.trim_end();
 
@@ -598,6 +649,72 @@ pub fn toggle_comment(
         }
     }
 
+    let after = shift_selection(selection, &changes);
+    Some(Transaction::new(changes, selection, after, EditKind::Other))
+}
+
+/// 返回切换块注释 `(open, close)` 的事务：选中的各行从第一行的缩进之后到最后一个非空行的末尾
+/// （不含行尾空白）整体包进块注释，两端各隔一个空格；已经整体包着时去掉。覆盖的行都是空行时返回
+/// `None`。
+fn toggle_block_comment(
+    text: &impl Lines,
+    selection: Selection,
+    (open, close): (&str, &str),
+) -> Option<Transaction> {
+    let (first, last) = selected_lines(text, selection);
+    let filled = |l: usize| !text::is_blank(text.line_content(l).slice());
+    let top = (first..=last).find(|&l| filled(l))?;
+    let bottom = (first..=last).rev().find(|&l| filled(l))?;
+    let start = text.line_start(top) + text::leading_whitespace(text.line_content(top).slice());
+    let tail = text.line_content(bottom);
+    let tail = tail.slice();
+    let trailing = (0..tail.len_chars())
+        .rev()
+        .take_while(|&i| tail.char(i).is_whitespace())
+        .count();
+    let end = text.line_start(bottom) + tail.len_chars() - trailing;
+    let inner = text.substring(start, end);
+    let length = |s: &str| s.chars().count();
+
+    let changes = if inner.starts_with(open)
+        && inner.ends_with(close)
+        && length(&inner) >= length(open) + length(close)
+    {
+        // 去掉注释符，以及紧挨着的一个空格（两个空格不重叠时）。
+        let body = &inner[open.len()..inner.len() - close.len()];
+        let spaced = body.len() >= 2 && body.starts_with(' ') && body.ends_with(' ');
+        let (head, foot) = if spaced {
+            (format!("{open} "), format!(" {close}"))
+        } else {
+            (open.to_owned(), close.to_owned())
+        };
+        vec![
+            Change {
+                start,
+                removed: head.clone(),
+                inserted: String::new(),
+            },
+            Change {
+                start: end - length(&head) - length(&foot),
+                removed: foot,
+                inserted: String::new(),
+            },
+        ]
+    } else {
+        let head = format!("{open} ");
+        vec![
+            Change {
+                start,
+                removed: String::new(),
+                inserted: head.clone(),
+            },
+            Change {
+                start: end + length(&head),
+                removed: String::new(),
+                inserted: format!(" {close}"),
+            },
+        ]
+    };
     let after = shift_selection(selection, &changes);
     Some(Transaction::new(changes, selection, after, EditKind::Other))
 }
@@ -769,6 +886,53 @@ pub fn copy_lines(
         after,
         EditKind::Other,
     )
+}
+
+/// 返回把选区的文字拖放到位置 `at`（字符偏移）的事务：`copy` 为真时复制，否则移动；选区落在
+/// 放下的文字上。
+///
+/// 移动在一次事务中先删除原处、再插入新处，撤销一次即恢复。选区为空、放在选区之内，或移动到
+/// 选区的两端（文字不动）时返回 `None`。
+pub fn drop_text(
+    text: &impl Lines,
+    selection: Selection,
+    at: usize,
+    copy: bool,
+) -> Option<Transaction> {
+    let (from, to) = (selection.from(), selection.to());
+    let inside = if copy {
+        from < at && at < to
+    } else {
+        (from..=to).contains(&at)
+    };
+    if from == to || inside || at > text.end_pos() {
+        return None;
+    }
+    let dragged = text.substring(from, to);
+    let len = dragged.chars().count();
+    let insert = |start: usize| Change {
+        start,
+        removed: String::new(),
+        inserted: dragged.clone(),
+    };
+    let (changes, start) = if copy {
+        (vec![insert(at)], at)
+    } else {
+        // 插入点在原处之后时，删除原处后它前移了 `len` 个字符。
+        let start = if at > to { at - len } else { at };
+        let remove = Change {
+            start: from,
+            removed: dragged.clone(),
+            inserted: String::new(),
+        };
+        (vec![remove, insert(start)], start)
+    };
+    Some(Transaction::new(
+        changes,
+        selection,
+        Selection::new(start, start + len),
+        EditKind::Other,
+    ))
 }
 
 /// 返回删除当前行（或选区覆盖的行，含换行符）的事务；没有可删内容时返回 `None`。

@@ -550,7 +550,7 @@ impl App {
     /// 窗口上有提示框时也不保存，提示框会使窗口失去焦点，用户随后点「不保存」就不再有效。保存成功
     /// 时不提示，失败时仍然提示。
     pub(in crate::app) fn auto_save(&mut self, ids: &[DocumentId]) {
-        if self.config.auto_save != Some(true) {
+        if self.config.auto_save.unwrap_or_default() == winc_config::AutoSave::Off {
             return;
         }
         #[cfg(target_os = "macos")]

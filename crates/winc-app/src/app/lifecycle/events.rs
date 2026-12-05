@@ -169,7 +169,7 @@ impl ApplicationHandler<UserEvent> for App {
                 &mono,
                 &ui,
                 &terminal,
-                self.font_weight(),
+                self.font_weights(),
             ),
         };
         let renderer = match renderer {

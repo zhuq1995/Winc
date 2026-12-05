@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::draw::canvas::{Tinted, Wall};
-use crate::text::sequence;
+use winc_emoji as sequence;
 
 /// 一帧的绘制上下文：画布、字形缓存、覆盖率表和裁剪区域。
 ///
@@ -32,6 +32,8 @@ pub struct Frame<'a> {
     ///
     /// 由 [`Frame::with_opacity`] 临时相乘。
     pub(crate) opacity: f32,
+    /// 颜色混合的底色和原色保留的比例，见 [`Frame::with_fade`]。
+    pub(crate) toward: Option<(Color, f32)>,
     /// 背景色，`0xAARRGGBB`。
     pub(crate) background: u32,
     /// 已随背景色绘制的底色矩形（物理像素），见 [`Frame::base`]。
@@ -90,6 +92,28 @@ impl Frame<'_> {
         result
     }
 
+    /// 执行 `paint`，其中绘制的颜色按 `amount`（0–1）向纯色底 `backdrop` 混合。
+    ///
+    /// 不透明的颜色仍不透明，重叠处保持遮挡；图片按不透明度变淡。有窗口背景图时改用
+    /// [`Self::with_opacity`]。
+    pub fn with_fade<R>(
+        &mut self,
+        backdrop: Color,
+        amount: f32,
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if amount >= 1.0 {
+            return paint(self);
+        }
+        if self.wall.is_some() {
+            return self.with_opacity(amount, paint);
+        }
+        let outer = self.toward.replace((backdrop, amount.clamp(0.0, 1.0)));
+        let result = paint(self);
+        self.toward = outer;
+        result
+    }
+
     /// 保存画面上 `rect`（逻辑像素，先裁剪到画面之内）中当前的像素。
     ///
     /// 之后可用 [`Self::restore_tinted`] 写回该位置，或用 [`Self::blend_snapshot`] 作为图层叠加。
@@ -140,7 +164,22 @@ impl Frame<'_> {
 
     /// 返回乘以整体不透明度之后的颜色。
     fn faded(&self, color: Color) -> Color {
+        let color = match self.toward {
+            Some((b, k)) => Color {
+                r: b.r + (color.r - b.r) * k,
+                g: b.g + (color.g - b.g) * k,
+                b: b.b + (color.b - b.b) * k,
+                a: color.a,
+            },
+            None => color,
+        };
         color.alpha(color.a * self.opacity)
+    }
+
+    /// 返回绘制图片时的整体不透明度（0–255）。
+    fn pixel_opacity(&self) -> u32 {
+        let fade = self.toward.map_or(1.0, |(_, k)| k);
+        (self.opacity * fade * 255.0).round() as u32
     }
 
     /// 返回屏幕缩放系数（每个逻辑像素对应的物理像素数，Retina 屏幕上为 2）。
@@ -154,7 +193,7 @@ impl Frame<'_> {
     /// 不缩放，需要缩放时由调用方先处理。超出 `clip` 的部分不绘制；`rgba` 不足
     /// `width * height * 4` 字节时不绘制。
     pub fn pixels(&mut self, (x, y): (f32, f32), width: u32, height: u32, rgba: &[u8], clip: Rect) {
-        let opacity = (self.opacity * 255.0).round() as u32;
+        let opacity = self.pixel_opacity();
         if opacity == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
             return;
         }
@@ -173,7 +212,7 @@ impl Frame<'_> {
     /// 用于暂时显示尺寸不符的图像（例如缩放过渡期间）。超出 `clip` 的部分不绘制；`rgba` 不足
     /// `width * height * 4` 字节时不绘制。
     pub fn pixels_scaled(&mut self, rect: Rect, width: u32, height: u32, rgba: &[u8], clip: Rect) {
-        let opacity = (self.opacity * 255.0).round() as u32;
+        let opacity = self.pixel_opacity();
         let size = (width as usize, height as usize);
         if opacity == 0 || rgba.len() < size.0 * size.1 * 4 {
             return;
@@ -189,7 +228,7 @@ impl Frame<'_> {
     /// 不透明时按行一次填色；有半透明（淡入淡出）时逐格绘制。两种情况都只处理 `clip` 内的
     /// 方格，耗时与 `rect` 超出 `clip` 的部分无关。
     pub fn checker(&mut self, rect: Rect, cell: f32, (first, second): (Color, Color), clip: Rect) {
-        if self.opacity >= 1.0 && first.a >= 1.0 && second.a >= 1.0 {
+        if self.opacity >= 1.0 && self.toward.is_none() && first.a >= 1.0 && second.a >= 1.0 {
             let area = rect.to_pixels(self.scale);
             let cell = (cell * self.scale).round().max(1.0) as usize;
             let clip = clip.intersect(self.limit).to_pixels_outer(self.scale);
@@ -356,15 +395,20 @@ impl Frame<'_> {
     ///
     /// 空白等没有墨迹的字符返回 `None`。排版公式时据此确定根号、分数线、括号的高度。
     pub fn ink(&mut self, kind: FontKind, faux: Faux, size: f32, c: char) -> Option<(f32, f32)> {
-        let Resolved { slot, glyph, .. } = self.glyphs.lookup_faux(kind, faux, size, c);
+        let Resolved {
+            slot,
+            glyph,
+            faux_bold,
+            ..
+        } = self.glyphs.lookup_faux(kind, faux, size, c);
         let s = self.scale;
         let key = GlyphKey {
             slot,
             glyph,
             size: (size * s * 4.0) as u32,
             subpixel: 0,
-            oblique: (kind.italic() || faux.italic) && !text::font::italic_slot(slot),
-            bold: faux.bold,
+            oblique: (kind.italic() || faux.italic) && !self.glyphs.fonts.is_italic_slot(slot),
+            bold: faux_bold,
             dark: self.dark,
         };
         let glyph = self.glyphs.get(key, size * s, self.gamma)?;
@@ -504,6 +548,7 @@ impl Frame<'_> {
                 slot: shaped.slot,
                 glyph,
                 advance: advance * size,
+                faux_bold: false,
             };
             let at = (pen + dx * size, baseline - dy * size);
             self.draw_glyph(kind, Faux::default(), size, at, base, resolved, color, clip);
@@ -514,9 +559,9 @@ impl Frame<'_> {
     /// 在等宽网格上绘制 emoji 序列 `unit`，它占 `cells` 个格子（每格宽 `cell`，逻辑像素）；
     /// 返回是否已绘制。
     ///
-    /// 序列由 emoji 字体合成：比占用的格子窄时在它需要的几格内水平居中，比格子宽时缩小到恰好
-    /// 放下，不盖住后面的字符。按文字显示的序列、系统中没有 emoji 字体时不绘制并返回假，调用方
-    /// 逐字符绘制。
+    /// 序列由 emoji 字体合成：窄于所占的格子时在图形所需的几格内水平居中，
+    /// 宽于格子时缩小到恰好容纳。按文字显示的序列或系统中没有 emoji 字体时返回假，
+    /// 由调用方逐字符绘制。
     #[allow(clippy::too_many_arguments)]
     pub fn cell_sequence(
         &mut self,
@@ -541,12 +586,54 @@ impl Frame<'_> {
             size
         };
         let advance = advance.min(room);
-        // 只在图形实际占用的几格内居中：用连接符连起来的序列占的格数多于图形的宽度，图形靠左，
-        // 其余的格留空。
+        // 连接符序列占的格数可能多于图形的宽度：只在图形所需的几格内居中，其余的格留空。
         let used = (advance / cell).ceil().max(1.0) * cell;
         let at = (x + (used.min(room) - advance) / 2.0, baseline);
         let base = unit.chars().next().unwrap_or(' ');
         self.draw_shaped(kind, size, at, (&shaped, base), color, clip);
+        true
+    }
+
+    /// 在等宽网格上按连字绘制一段符号 `run`，返回是否已绘制。
+    ///
+    /// 每个字符占一格（宽 `cell`，逻辑像素），`(x, baseline)` 是第一格的左边缘和基线。字体为该段
+    /// 换用了连写的字形时，各字形画在所属字符的格上，列宽不变；字体没有可用的连字、或其中有字符
+    /// 需要回退字体时返回假，由调用方逐字符绘制。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cell_ligatures(
+        &mut self,
+        kind: FontKind,
+        size: f32,
+        (x, baseline): (f32, f32),
+        cell: f32,
+        run: &str,
+        color: Color,
+        clip: Rect,
+    ) -> bool {
+        let Some(ligated) = self.glyphs.ligatures(kind, run) else {
+            return false;
+        };
+        let chars: Vec<char> = run.chars().collect();
+        for &(at, glyph, dx, dy) in &ligated.glyphs {
+            let resolved = Resolved {
+                slot: ligated.slot,
+                glyph,
+                advance: cell,
+                faux_bold: false,
+            };
+            let pen = (x + at as f32 * cell + dx * size, baseline - dy * size);
+            let base = chars.get(at).copied().unwrap_or(' ');
+            self.draw_glyph(
+                kind,
+                Faux::default(),
+                size,
+                pen,
+                base,
+                resolved,
+                color,
+                clip,
+            );
+        }
         true
     }
 
@@ -567,19 +654,50 @@ impl Frame<'_> {
         color: Color,
         clip: Rect,
     ) {
-        let resolved = self.glyphs.lookup(kind, size, c);
-        let offset = ((cell * cells as f32 - resolved.advance) / 2.0).max(0.0);
         let faux = Faux::default();
-        self.draw_glyph(
-            kind,
-            faux,
-            size,
-            (x + offset, baseline),
-            c,
-            resolved,
-            color,
-            clip,
-        );
+        let at = (x, baseline);
+        self.cell_char_faux(kind, faux, size, at, cell * cells as f32, c, color, clip);
+    }
+
+    /// 同 [`Self::cell_char`]，绘制粗体：字体能变粗时使用字体自身的粗体字形，否则加宽笔画。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cell_char_bold(
+        &mut self,
+        kind: FontKind,
+        size: f32,
+        x: f32,
+        baseline: f32,
+        cell: f32,
+        cells: usize,
+        c: char,
+        color: Color,
+        clip: Rect,
+    ) {
+        let faux = Faux {
+            bold: true,
+            italic: false,
+        };
+        let at = (x, baseline);
+        self.cell_char_faux(kind, faux, size, at, cell * cells as f32, c, color, clip);
+    }
+
+    /// 在宽 `width`（逻辑像素）的格子中水平居中绘制字符 `c`，`at` 是格子左端和基线。
+    #[allow(clippy::too_many_arguments)]
+    fn cell_char_faux(
+        &mut self,
+        kind: FontKind,
+        faux: Faux,
+        size: f32,
+        (x, baseline): (f32, f32),
+        width: f32,
+        c: char,
+        color: Color,
+        clip: Rect,
+    ) {
+        let resolved = self.glyphs.lookup_faux(kind, faux, size, c);
+        let offset = ((width - resolved.advance) / 2.0).max(0.0);
+        let at = (x + offset, baseline);
+        self.draw_glyph(kind, faux, size, at, c, resolved, color, clip);
     }
 
     /// 返回一段文字的宽度（逻辑像素）。
@@ -617,7 +735,7 @@ impl Frame<'_> {
         self.glyphs.metrics(kind, size)
     }
 
-    /// 在笔位置 `(x, baseline)` 绘制已经解析好（[`GlyphCache::lookup`]）的字符 `c`。
+    /// 在笔位置 `(x, baseline)` 绘制已经解析好（[`GlyphCache::lookup_faux`]）的字符 `c`。
     ///
     /// 空白、控制字符和完全透明的颜色不光栅化。
     #[allow(clippy::too_many_arguments)]
@@ -628,7 +746,12 @@ impl Frame<'_> {
         size: f32,
         (x, baseline): (f32, f32),
         c: char,
-        Resolved { slot, glyph, .. }: Resolved,
+        Resolved {
+            slot,
+            glyph,
+            faux_bold,
+            ..
+        }: Resolved,
         color: Color,
         clip: Rect,
     ) {
@@ -658,8 +781,8 @@ impl Frame<'_> {
             subpixel,
             // 需要斜体但实际使用的字体不是斜体：字体没有可用的斜体，或斜体中没有该字符
             // （例如注释中的中文使用后备字体）时均做斜切，使同一行注释中的文字倾斜一致。
-            oblique: (kind.italic() || faux.italic) && !text::font::italic_slot(slot),
-            bold: faux.bold,
+            oblique: (kind.italic() || faux.italic) && !self.glyphs.fonts.is_italic_slot(slot),
+            bold: faux_bold,
             dark: self.dark,
         };
         let Some(glyph) = self.glyphs.get(key, size * s, self.gamma) else {

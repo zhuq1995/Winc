@@ -6,7 +6,7 @@ mod gutter;
 mod line;
 
 use winc_core::diff::LineHunk;
-use winc_core::text::Columns;
+use winc_core::text::{self, Columns, MAX_LINE_CHARS};
 use winc_core::wrap::Breaks;
 use winc_editor::Document;
 use winc_editor::git::Blame;

@@ -4,14 +4,14 @@
 
 ## 0. 阶段 0：独立 crate 基线（用户 2026-12-05 决定：A 组直接取 v0.2.441，B 组取 `d970d730^` 并登记缺口）
 
-- [ ] 0.1 前置：工作区干净；`git switch -c feat/upstream-02441-port dev`；记录 `old_dev`；基线 `cargo test --workspace --no-fail-fast 2>&1 | tee target/baseline/test-02441.log`。
-- [ ] 0.2 A 组镜像到 `fcd78edf`：`crates/{winc-core,winc-editor,winc-pty,winc-backend,winc-config,winc-search,winc-server,winc-syntax,winc-vim,winc-watch,winc-version,winc-emoji,winc-lsp}` 与 `xtask`；目标存在的文件 `git checkout fcd78edf -- <path>`，目标已删除的 `git rm`。
-- [ ] 0.3 B 组镜像到 `d970d730^`：`crates/{winc-render,winc-preview,winc-typeset}`，同上。
-- [ ] 0.4 workspace `Cargo.toml` 取 `fcd78edf` 版本，加回 `winc-render = { path = "crates/winc-render" }` 与 `license = "GPL-3.0-or-later"`；`Cargo.lock` 由 cargo 重新解析。
-- [ ] 0.5 fork 改动过的 crate 文件三方合并（`git merge-file -p <fork> <e7d6fefb> <target>`）：等于目标的取目标；无冲突多出内容的保留并登记（预期 F17 `winc-editor/src/test_util.rs`）；冲突手工处理。结果写入 `research/crate-sync-merge.md`。
-- [ ] 0.6 `cargo check --workspace --all-targets`：修 winc-app 调用侧（探测 142 个错误、56 个文件），承载 F 的文件只改调用侧；每处引用上游同期 hunk 的提交 SHA。
-- [ ] 0.7 `cargo test --workspace --no-fail-fast` 与基线比较；失败按上游测试 hunk 修正；F01–F21 相关测试逐项对照。
-- [ ] 0.8 全量门禁（fmt、clippy、musl check）；更新 `fork-preservation.md`（登记 E07：`d970d730` 之后的 `winc-preview`／`winc-typeset`／渲染改进不取）与 `fork-features.md`；提交「chore(upstream): 独立 crate 基线对齐 v0.2.441」。
+- [x] 0.1 前置：`git switch -c feat/upstream-02441-port dev`（`old_dev` = `22200c42`）；基线 `cargo test --workspace --no-fail-fast` → 1966 passed / 0 failed（`target/baseline/test-02441.log`）。
+- [x] 0.2 A 组镜像到 `fcd78edf`：`crates/{winc-core,winc-editor,winc-pty,winc-backend,winc-config,winc-search,winc-server,winc-syntax,winc-vim,winc-watch,winc-version,winc-emoji,winc-lsp}` 与 `xtask`；目标存在的文件 `git checkout fcd78edf -- <path>`，目标已删除的 7 个文件 `git rm`。
+- [x] 0.3 B 组镜像到 `d970d730^`（`d92e169e`）：`crates/{winc-render,winc-preview,winc-typeset}`；`winc-render` 删除的 `text/sequence.rs` 与 tests 一并 `git rm`。
+- [x] 0.4 workspace `Cargo.toml` 取 `fcd78edf` 版本，加回 `winc-render = { path = "crates/winc-render" }` 与 `license = "GPL-3.0-or-later"`；删除未使用的 `cpui-render`／`cpui-icons` 依赖与 `[profile.release.package.cpui-render]` 段；`Cargo.lock` 由 cargo 重新解析。
+- [x] 0.5 三方合并（`git merge-file -p <fork> <e7d6fefb> <target>`）：68 个文件 → 取目标 54、目标已删除 7、无差异 1、手工合并 6。保留 F12（`Entry.is_symlink` + `parse.rs` 的 `SYMLINK_MODE` 判定）与 F17（`test_util::quiet`）。记录见 `research/crate-sync-merge.md`。
+- [x] 0.6 `cargo check --workspace --all-targets`：EXIT=0，无警告。winc-app 调用侧按上游 API 逐处对齐（Git `pull`/`sync`/`outgoing`/`push_to`/`status`、`State::update(current)`、`winc_editor::proxy`、`config.system_proxy`、`Changes.repository`、`Worktree.oid`、`Askpass.credential_helper`、`show_diff_in(.., None)`、`clone_repository(cancel, progress)`、`FontWeights`、`winc_emoji` 序列函数、`RenderWhitespace::Leading` 绘制、`Session.places`、`Sheet::row_count/row/merges`）；承载 F 的文件只改调用侧。对照表见 `research/crate-sync-merge.md` §「winc-app 调用侧修正」。
+- [x] 0.7 `cargo test --workspace --no-fail-fast`：51 个 suite 全 ok，2443 passed / 0 failed / 103 ignored（基线 1966 passed）。失败逐类修：i18n 补 42 键 + 新建 `lsp.ftl`；winc-config 文案取上游；winc-app 5 项按上游行为修正（含 `RenderWhitespace::Leading` 生效）；xtask 7 项恢复 fork 的 `file_types.rs`、删除 `linux_baseline.rs`、dmg 的文件类型断言改为子集。
+- [x] 0.8 门禁：`cargo fmt --all --check` EXIT=0、`cargo clippy --workspace --all-targets` 无 error/warning；`fork-features.md` 登记 E06/E07 与阶段 0 说明；提交「chore(upstream): 独立 crate 基线对齐 v0.2.441」。
 
 ## 1. 研究与报告（只读，确认前不改代码）
 

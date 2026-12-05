@@ -730,7 +730,9 @@ impl App {
         match setting {
             Setting::FormatOnSave => self.config.format_on_save == Some(true),
             Setting::FixOnSave => self.config.fix_on_save == Some(true),
-            Setting::AutoSave => self.config.auto_save == Some(true),
+            Setting::AutoSave => {
+                self.config.auto_save == Some(winc_config::AutoSave::OnFocusChange)
+            }
             Setting::HotExit => self.config.hot_exit != Some(false),
             Setting::RestoreFolder => self.config.restore_folder != Some(false),
             Setting::StickyScroll => self.config.sticky_scroll != Some(false),
@@ -754,7 +756,7 @@ impl App {
             Setting::SystemTitleBar => self.config.ui_native_title_bar == Some(true),
             Setting::GitModule => self.git_enabled(),
             Setting::GitConfirmPush => self.config.git_confirm_push != Some(false),
-            Setting::GitSystemProxy => self.config.git_system_proxy != Some(false),
+            Setting::GitSystemProxy => self.config.system_proxy != Some(false),
             Setting::GitInlineBlame => self.config.git_inline_blame != Some(false),
             Setting::GitAutoFetch => self.config.git_auto_fetch == Some(true),
             Setting::GitTree => !self.git.commit.flat(),
@@ -787,7 +789,14 @@ impl App {
         match setting {
             Setting::FormatOnSave => self.config.format_on_save = Some(on),
             Setting::FixOnSave => self.config.fix_on_save = Some(on),
-            Setting::AutoSave => self.config.auto_save = Some(on),
+            Setting::AutoSave => {
+                // 自动保存只有「切换焦点时保存」一档：关闭时记为 `Off`。
+                self.config.auto_save = Some(if on {
+                    winc_config::AutoSave::OnFocusChange
+                } else {
+                    winc_config::AutoSave::Off
+                });
+            }
             Setting::HotExit => self.config.hot_exit = Some(on),
             Setting::RestoreFolder => self.config.restore_folder = Some(on),
             Setting::StickyScroll => self.config.sticky_scroll = Some(on),
@@ -818,8 +827,8 @@ impl App {
             Setting::GitTree if on == self.git.commit.flat() => self.toggle_commit_layout(),
             Setting::GitTree => {}
             Setting::GitSystemProxy => {
-                self.config.git_system_proxy = Some(on);
-                winc_editor::git::follow_system_proxy(on);
+                self.config.system_proxy = Some(on);
+                winc_editor::proxy::follow_system_proxy(on);
             }
             Setting::GitStagingArea => self.config.git_staging_area = Some(on),
             Setting::GitInlineBlame => self.config.git_inline_blame = Some(on),

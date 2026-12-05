@@ -132,7 +132,10 @@ fn workbooks_open_as_tables_with_sheet_tabs() {
     assert!(doc.readonly && !doc.shows_text());
     let table = shown_table(&app);
     assert_eq!(table.sheets.len(), 2);
-    assert_eq!(table.sheets[0].rows[1][..2], ["城市 2", "20"]);
+    assert_eq!(
+        table.sheets[0].row(1).take(2).collect::<Vec<_>>(),
+        ["城市 2", "20"]
+    );
     // 两张工作表：底部有两个标签，表格画在编辑区中。
     assert_eq!(app.preview.table_layout.sheets.len(), 2);
     assert_eq!(app.preview.table_layout.area, app.layout.editor);
@@ -170,7 +173,10 @@ fn workbooks_open_as_tables_with_sheet_tabs() {
         .unwrap();
     app.editor.active_mut().unwrap().check_disk();
     app.wait_for_tables();
-    assert_eq!(shown_table(&app).sheets[1].rows[0], ["第二版"]);
+    assert_eq!(
+        shown_table(&app).sheets[1].row(0).collect::<Vec<_>>(),
+        ["第二版"]
+    );
     assert_eq!(
         app.editor.active().unwrap().table.as_ref().unwrap().sheet,
         1
@@ -207,7 +213,10 @@ fn csv_files_switch_between_text_and_table() {
     app.wait_for_tables();
     let doc = app.editor.active().unwrap();
     assert!(doc.readonly && !doc.shows_text());
-    assert_eq!(shown_table(&app).sheets[0].rows[2], ["pear, green", "5"]);
+    assert_eq!(
+        shown_table(&app).sheets[0].row(2).collect::<Vec<_>>(),
+        ["pear, green", "5"]
+    );
     // 只有一张、也没截断：没有底部一栏。
     assert!(app.preview.table_layout.sheets.is_empty());
 
@@ -219,7 +228,10 @@ fn csv_files_switch_between_text_and_table() {
     assert_eq!(app.preview.table_layout.area, app.layout.split);
     app.run(winc_editor::Command::Insert("plum,7\n".into()));
     app.wait_for_tables();
-    assert_eq!(shown_table(&app).sheets[0].rows[0], ["plum", "7"]);
+    assert_eq!(
+        shown_table(&app).sheets[0].row(0).collect::<Vec<_>>(),
+        ["plum", "7"]
+    );
     shoot(&mut app, "table-csv-split");
 
     // 回到代码：不再有表格。
@@ -429,7 +441,7 @@ fn cells_are_selected_copied_and_merged_cells_read_in_full() {
     assert!(head.0 > 10 && view.scroll.1 > 0.0);
     let (_, y) = cell_center(&app, head.0, head.1);
     let body = app.preview.table_layout.body;
-    assert!(y - view.scroll.1 < body.bottom() && y - view.scroll.1 > body.y);
+    assert!((y - view.scroll.1 as f32) < body.bottom() && (y - view.scroll.1 as f32) > body.y);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -244,9 +244,9 @@ impl App {
     ) {
         match view {
             Ok(view) => {
-                let index = self
-                    .editor
-                    .show_diff_in(self.git.commit.stash_preview, &title, *view);
+                let index =
+                    self.editor
+                        .show_diff_in(self.git.commit.stash_preview, &title, *view, None);
                 self.git.commit.stash_preview = Some(self.editor.documents[index].id);
                 self.relayout();
                 self.clamp_scroll();

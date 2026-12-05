@@ -592,6 +592,8 @@ impl App {
                 }
                 // 命令边界由辅助进程切成块再发（`Blocks`）。
                 Event::Command(_) => {}
+                // 从终端输出打开文件属于外部打开入口，fork 沿用现有入口，不处理这条事件。
+                Event::Open { .. } => {}
             },
             FromHelper::Blocks {
                 tab: id,
@@ -629,7 +631,21 @@ impl App {
                 let message = (!seen).then(|| winc_i18n::t!("terminal-disconnected").to_string());
                 self.terminal_alert(id, message);
             }
-            FromHelper::Failed { tab: id, message } => {
+            FromHelper::Failed {
+                tab: id,
+                reason,
+                program,
+                error,
+            } => {
+                // 给用户看的文字由主程序按界面语言写出。
+                let message = match reason {
+                    winc_pty::protocol::StartFailure::NotFound => {
+                        winc_i18n::t!("terminal-start-not-found", program = program)
+                    }
+                    winc_pty::protocol::StartFailure::Refused => {
+                        winc_i18n::t!("terminal-start-failed", program = program, error = error)
+                    }
+                };
                 // 只是这个终端起不来（shell 不存在等）：说一声，其他标签和新开的终端不受影响。
                 if let Some(index) = t.index_of(id) {
                     t.tabs.remove(index);
@@ -776,9 +792,12 @@ pub(super) fn launch(
 /// `shell` 是本机的命令，对远端的目录不适用。
 fn remote_launch(at: &winc_backend::Location, integration: Integration, ready: bool) -> Launch {
     // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
-    // `winc_pty::scripts`），否则直接启动登录 shell。
+    // `winc_pty::scripts`），否则直接启动登录 shell。不加载 Python 环境、不提供远端打开命令，
+    // `shell` 为 `None` 即用户的登录 shell。
     let start = match integration {
-        Integration::On { prompt } if ready => winc_pty::scripts::remote_command(prompt),
+        Integration::On { prompt } if ready => {
+            winc_pty::scripts::remote_command(prompt, false, None, false)
+        }
         _ => "exec $SHELL -l".to_owned(),
     };
     let dir = String::from_utf8_lossy(&at.path).replace('\'', r"'\''");
@@ -795,7 +814,7 @@ fn remote_launch(at: &winc_backend::Location, integration: Integration, ready: b
         args.extend(["-p".to_owned(), port.to_string()]);
     }
     args.extend([
-        at.target.host().to_owned(),
+        at.target.host().into_owned(),
         "--".to_owned(),
         format!("cd '{dir}' && {start}"),
     ]);

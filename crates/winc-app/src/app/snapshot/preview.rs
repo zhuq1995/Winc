@@ -884,14 +884,15 @@ fn the_chosen_preview_mode_applies_to_files_opened_later() {
 
     // 选择只看预览：记入状态，之后打开的 Markdown 文件同样只看预览。
     app.choose_preview_mode(PreviewMode::Preview);
-    assert_eq!(app.state.preview_mode.as_deref(), Some("preview"));
+    let saved = |app: &App| app.state.preview_modes.get("markdown").cloned();
+    assert_eq!(saved(&app).as_deref(), Some("preview"));
     app.open_path(&b);
     paint(&mut app);
     assert_eq!(mode(&app), PreviewMode::Preview);
 
     // 改回源代码：状态清空，之后打开的文件显示源代码。
     app.choose_preview_mode(PreviewMode::Source);
-    assert_eq!(app.state.preview_mode, None);
+    assert_eq!(saved(&app), None);
     app.open_path(&c);
     paint(&mut app);
     assert_eq!(mode(&app), PreviewMode::Source);

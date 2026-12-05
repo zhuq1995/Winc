@@ -61,3 +61,15 @@
 ## 回归覆盖边界
 
 沿用 `fork-features.md`「回归覆盖边界」一节；本轮新增边界：`winc-lsp` 的 Windows 作业对象与 Unix 进程组终止只在对应平台运行，musl `cargo check` 只覆盖 Unix 分支编译。
+
+## 阶段 0（独立 crate 基线对齐）核对
+
+分支 `feat/upstream-02441-port`，A 组镜像 `fcd78edf`，B 组镜像 `d970d730^`，基线 `e7d6fefb`；逐文件结果见 `research/crate-sync-merge.md`。
+
+| 编号 | 阶段 0 处理 | 检查结果 |
+| --- | --- | --- |
+| F11 | `crates/winc-editor/src/git/pathspec.rs` 与 `crates/winc-core/src/diff/staging.rs` 取目标后与目标逐字节一致，fork 的 `relative_all`（`:(literal)` 前缀、24 000 字节分批）与上游新增的 175 行在同一实现里。`crates/winc-app/src/app/git/commit/` 只改调用侧（`Git::status` 替代 `commit_status`）。 | 实际运行：`cargo test -p winc-app --lib` 784 passed / 0 failed（含 `app::snapshot::git::*`、`app::git::*` 的暂存与提交用例）；`cargo test -p winc-editor --lib` 577 passed / 0 failed。 |
+| F12 | `Entry.is_symlink` 与 `git status --porcelain=v2` 的 `120000` 解析在 `crates/winc-editor/src/git.rs`、`git/parse.rs` 中保留；`crates/winc-app/src/app/git/commit/state.rs:477`、`commit/picks.rs:320`、`:351` 的符号链接分支不改。 | 静态定位加实际运行：编译通过，`winc-app` 与 `winc-editor` 测试全绿；符号链接的具体行为待阶段 B（提交视图整块移植）后按 F11/F12 回归核对。 |
+| F17 | `crates/winc-editor/src/test_util.rs::quiet` 保留并在各测试模块重新接入（命令行加 `CREATE_NO_WINDOW`）；`crates/winc-editor/src/git/tests/fixtures.rs::init_repo` 补 `core.autocrlf = false`（上游只用 `line_counts/tests.rs` 设置）。 | 实际运行：Windows 上 `cargo test --workspace` 无控制台窗口弹出，2443 passed / 0 failed。 |
+
+`winc-lsp` 随 A 组落地（`crates/winc-lsp` 整目录、`winc-editor` 依赖），阶段 1 的 A1 已随阶段 0 完成；E07（`d970d730` 之后的预览、排版与渲染改动）登记在 `fork-features.md` 的「不合并的上游功能登记」。

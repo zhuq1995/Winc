@@ -2,7 +2,9 @@
 //!
 //! 每一项设置的键名和读写规则由 `fields` 模块给出。
 
+mod auto_pairs;
 mod fields;
+mod transfer;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,9 @@ use crate::files::{config_dir, write_atomic};
 use crate::json::{self, Json};
 use fields::*;
 use winc_i18n::{LocaleChoice, t};
+
+pub use auto_pairs::{AutoPair, AutoPairs};
+pub use transfer::{Imported, export_config, import_config};
 
 /// 用户配置。
 ///
@@ -23,6 +28,19 @@ pub struct Config {
     ///
     /// 可用范围见 [`Config::EDITOR_SIZE_RANGE`]。
     pub editor_size: Option<f32>,
+    /// 编辑区行高与字号之比；未设置时为 20/13，即 13 号字配 20 像素的行高。
+    ///
+    /// 行高为字号乘该值后取整到整像素，随字号一同缩放。可用范围见 [`Config::LINE_HEIGHT_RANGE`]。
+    pub editor_line_height: Option<f32>,
+    /// 编辑区等宽文字的字重，默认为 400，与界面字重无关；终端未设置 `terminal.fontWeight` 时
+    /// 同样使用该字重。
+    ///
+    /// 可用范围见 [`Config::FONT_WEIGHT_RANGE`]。
+    pub editor_font_weight: Option<u16>,
+    /// 字体支持时把 `->`、`===` 等相邻的符号画成连写的字形，默认为否。
+    pub editor_font_ligatures: Option<bool>,
+    /// 代码注释是否使用斜体，默认为是。
+    pub editor_italic_comments: Option<bool>,
     /// 界面字体（文件树、标签、状态栏）。
     pub ui_font: Option<String>,
     /// 界面字号（点）。
@@ -34,7 +52,8 @@ pub struct Config {
     ///
     /// 可用范围见 [`Config::ZOOM_RANGE`]。
     pub ui_zoom: Option<u16>,
-    /// 全部文字的字重，默认为 400（各字体自身的字重）；范围见 [`Config::FONT_WEIGHT_RANGE`]。
+    /// 界面文字的字重，默认为 400（各字体自身的字重）；范围见 [`Config::FONT_WEIGHT_RANGE`]。
+    /// 编辑区和终端的字重分别由 `editor.fontWeight`、`terminal.fontWeight` 设置。
     pub ui_font_weight: Option<u16>,
     /// 窗口背景图片的路径；没写时没有背景图。
     pub ui_background_image: Option<String>,
@@ -57,14 +76,36 @@ pub struct Config {
     ///
     /// 可用范围见 [`Config::TAB_WIDTH_RANGE`]。
     pub tab_width: Option<usize>,
-    /// 是否在切换标签或窗口失去焦点时保存修改，默认为否。
-    pub auto_save: Option<bool>,
+    /// 什么时候自动保存修改，默认不保存。
+    pub auto_save: Option<AutoSave>,
     /// 热退出：退出时不逐个询问是否保存，未保存的内容在下次启动时恢复，默认为开。
     pub hot_exit: Option<bool>,
+    /// 关闭窗口或退出前是否先确认，默认为否。
+    pub confirm_close: Option<bool>,
+    /// macOS 上关闭最后一个窗口时是否退出应用，默认为否（应用留在程序坞中）；其他平台上关闭
+    /// 最后一个窗口总是退出。
+    pub quit_on_last_window_close: Option<bool>,
     /// 启动时打开上次退出时打开的目录和标签，默认为开。
     ///
     /// 关闭后每次启动都显示开始页；命令行指定了目录或文件时仍然打开。
     pub restore_folder: Option<bool>,
+    /// 启动时没有可恢复的目录和标签时，是否新建一个未命名文件代替开始页，默认为否。
+    pub new_file_on_startup: Option<bool>,
+    /// 新建的未命名文件的语言（语言的标识，如 `markdown`）；未设置时为纯文本。
+    pub default_language: Option<String>,
+    /// 内置规则认不出的扩展名所用的语言（`editor.extensionLanguages`）：扩展名（小写，不带点）
+    /// → 语言的标识。内置规则认得的扩展名不受影响。
+    pub extension_languages: BTreeMap<String, String>,
+    /// 向空的未命名纯文本文档粘贴时是否按内容识别语言，默认为是。
+    pub detect_language_on_paste: Option<bool>,
+    /// 是否可以拖动选中的文字来移动或复制（`editor.dragAndDrop`），默认为是。
+    pub drag_and_drop: Option<bool>,
+    /// 按字符组控制括号和引号的自动配对。
+    pub auto_pairs: AutoPairs,
+    /// 把目录拖进已打开目录的窗口时怎样处理，默认每次询问。
+    pub drop_folder: Option<FolderDrop>,
+    /// 「在文件中查找」打开在哪里；没写时按键位方案：`idea` 为对话框，否则为侧栏。
+    pub find_in_files: Option<SearchStyle>,
     /// 已经打开了目录的窗口里再打开另一个目录时，`true` 在新窗口打开，`false` 在此窗口打开
     /// （替换当前目录）；没写时每次询问。
     ///
@@ -74,20 +115,55 @@ pub struct Config {
     pub sticky_scroll: Option<bool>,
     /// 自动换行：按编辑区宽度把长行断开显示（不修改文件），默认为否。
     pub word_wrap: Option<bool>,
+    /// CSV、TSV 按列对齐显示（不修改文件），默认为开；关闭时按原文排布，仍按列着色。
+    pub align_columns: Option<bool>,
     /// 超长行显示全部内容，而不是只显示开头的一部分，默认为否。
     pub whole_lines: Option<bool>,
     /// 在编辑区右侧显示缩略图，默认为否。
     pub minimap: Option<bool>,
+    /// 在行号栏标出未保存的修改（与已保存的版本比较），默认为否；文件在 Git 仓库的 `HEAD` 中
+    /// 时以 Git 的改动标记为准。
+    pub mark_unsaved_changes: Option<bool>,
+    /// 鼠标滚轮每滚一格平滑地滑到位，而不是立即跳到，默认为是。
+    pub smooth_scrolling: Option<bool>,
+    /// 光标移动时滑到新位置的方式，默认为不播放动画。
+    pub smooth_caret_movement: Option<SmoothCaret>,
+    /// 编辑区和差异视图中光标的形状，默认为竖线；开启 Vim 模式时只用于插入模式。
+    pub cursor_style: Option<CursorStyle>,
+    /// 编辑区和输入框的光标是否闪烁，默认为是；终端光标由 `terminal_cursor_blinking` 决定。
+    pub cursor_blinking: Option<bool>,
     /// 在侧栏文件视图的底部显示大纲（当前文件的函数、类型、标题），默认为是。
     pub outline: Option<bool>,
     /// 何时显示空格和制表符，默认为选中时。
     pub render_whitespace: Option<RenderWhitespace>,
+    /// 在行尾标出该行的换行符（LF、CRLF 或 CR），默认为否。
+    pub render_line_endings: Option<bool>,
+    /// 显示长行参考线的列：每一项 N 在第 N 列之后（距行首 N 个字符宽处）画一条竖线；为空时不显示。
+    ///
+    /// 各项的可用范围见 [`Config::RULER_RANGE`]。
+    pub editor_rulers: Vec<usize>,
+    /// 竖向括号对引导线：`false` 不显示，`"active"` 只显示光标所在的括号对，`true` 显示所有
+    /// 括号对；默认为不显示。
+    pub bracket_pair_guides: Option<BracketGuides>,
+    /// 横向括号对引导线：取值同 [`Config::bracket_pair_guides`]，默认为 `"active"`。
+    ///
+    /// 只在竖向引导线显示时生效：竖向为 `false` 时不绘制任何括号对引导线。
+    pub bracket_pair_guides_horizontal: Option<BracketGuides>,
+    /// 是否用更深的激活色高亮光标所在的括号对，默认为是。
+    pub highlight_active_bracket_pair: Option<bool>,
     /// 差异单栏显示：新旧内容上下排列，默认为否（左右并排）。
     pub diff_inline: Option<bool>,
+    /// 差异中较长的未更改内容折叠为一行，默认为是；关闭后差异打开时就是全部展开的。
+    pub diff_collapse_unchanged: Option<bool>,
     /// 在行号栏显示行号，默认为是；关闭后折叠箭头、书签和改动标记仍然显示。
     pub line_numbers: Option<bool>,
     /// 显示窗口底部的状态栏，默认为是。
     pub status_bar: Option<bool>,
+    /// 编辑器的标签按文件名加宽、显示完整的文件名，默认为是；关闭后标签有最大宽度，过长的文件名
+    /// 截短。
+    pub full_tab_names: Option<bool>,
+    /// 双击编辑器的标签时关闭该标签，不再用于保留预览标签，默认为否。
+    pub close_tab_on_double_click: Option<bool>,
     /// 新窗口沿用上次关闭时的大小和位置，默认为是。
     pub restore_window: Option<bool>,
     /// 配色：`auto` 跟随系统，`dark` 或 `light` 强制指定。
@@ -102,9 +178,37 @@ pub struct Config {
     pub markdown_remote_images: Option<bool>,
     /// Markdown 预览正文的最大宽度，默认为 [`TextWidth::Standard`]。
     pub markdown_text_width: Option<TextWidth>,
+    /// 分栏时预览的位置。配置中写作 `markdown.splitPreviewPosition`，取值为 `left` 或
+    /// `right`，默认为右侧。
+    pub split_preview_left: Option<bool>,
+    /// Markdown 预览正文的字体，写法同 [`Config::editor_font`]；未设置时与界面字体相同。
+    pub markdown_font: Option<String>,
+    /// Markdown 预览正文的字号（点）；未设置时随编辑区字号按比例变化。
+    ///
+    /// 可用范围见 [`Config::EDITOR_SIZE_RANGE`]。
+    pub markdown_size: Option<f32>,
     /// Markdown 预览是否显示行号，默认为是：可编辑的预览在左侧写原文行号，其余预览在代码块中
     /// 写从 1 起的行号。
     pub markdown_line_numbers: Option<bool>,
+    /// Markdown 预览是否允许拖动块和列表项调整顺序，默认为否。
+    pub markdown_drag: Option<bool>,
+    /// Markdown 文件的源代码是否也使用写作快捷键（标题、列表、链接等），默认为是；可编辑的
+    /// 预览总是使用。
+    pub markdown_shortcuts: Option<bool>,
+    /// 编辑 Markdown 时是否淡化光标所在段落以外的文字（专注模式），默认为否。
+    pub markdown_focus: Option<bool>,
+    /// 编辑 Markdown 时是否让光标所在的行停在编辑区中间（打字机模式），默认为否。
+    pub markdown_typewriter: Option<bool>,
+    /// 可编辑的预览中用鼠标选中文字后是否显示格式工具栏，默认为是。
+    pub markdown_selection_toolbar: Option<bool>,
+    /// 编译 LaTeX 的程序：完整路径或 `PATH` 里的程序名；未设置时自动查找。
+    pub latex_path: Option<String>,
+    /// 粘贴、拖入 Markdown 的图片的目录，相对文档所在的目录，`${filename}` 表示文档主名；未设置
+    /// 时为文档所在的目录。
+    pub markdown_image_folder: Option<String>,
+    /// 粘贴图片的文件名（不含扩展名），`${filename}` 表示文档主名，`${date}` 表示粘贴时刻，
+    /// 未设置时为 `image`。
+    pub markdown_image_name: Option<String>,
     /// 是否定时检查更新（启动后 5 秒、之后每天一次），默认为是。
     ///
     /// 关闭后仍可从菜单「检查更新…」手动检查。
@@ -118,6 +222,10 @@ pub struct Config {
     pub compact_folders: Option<bool>,
     /// 在文件树中单击文件时是否在预览标签中打开；未设置时为否。
     pub preview_on_click: Option<bool>,
+    /// 切换、打开文件时是否在文件树中展开并选中该文件；未设置时为是。
+    pub tree_auto_reveal: Option<bool>,
+    /// 文件树的排序方式，默认为按名称排序。
+    pub tree_sort_order: Option<TreeSortOrder>,
     /// 「在外部终端中打开」使用的终端程序；未设置时使用系统默认的终端程序。
     pub external_terminal: Option<String>,
     /// 是否开启 Vim 模式，默认为否。
@@ -158,6 +266,14 @@ pub struct Config {
     ///
     /// 可用范围同 [`Config::EDITOR_SIZE_RANGE`]。
     pub terminal_size: Option<f32>,
+    /// 终端文字的字重；未设置时跟随编辑区字重（[`Config::editor_font_weight`]）。
+    ///
+    /// 可用范围见 [`Config::FONT_WEIGHT_RANGE`]。
+    pub terminal_font_weight: Option<u16>,
+    /// 程序未指定时使用的终端光标形状，默认为方块。
+    pub terminal_cursor_style: Option<CursorStyle>,
+    /// 程序未指定时终端光标是否闪烁，默认为是。
+    pub terminal_cursor_blinking: Option<bool>,
     /// 终端回滚缓冲的行数。
     ///
     /// 可用范围见 [`Config::SCROLLBACK_RANGE`]，默认 10000 行。
@@ -180,30 +296,60 @@ pub struct Config {
     pub terminal_prompt: Option<bool>,
     /// 终端里选中文字（拖选、双击、三击）松开时自动复制，默认为否。
     pub terminal_copy_on_select: Option<bool>,
+    /// 在终端里右键单击的作用，默认为弹出菜单。
+    pub terminal_right_click: Option<TerminalRightClick>,
     /// 终端里把粗体的前 8 种颜色画成对应的亮色，供依赖粗体表示亮色的程序使用，默认为否。
     pub terminal_bold_is_bright: Option<bool>,
-    /// 终端面板是否放在编辑区右边（配置里的 `"position": "right"`）；否则（`"bottom"` 或
-    /// 没写）放在下面。
+    /// 默认终端面板是否放在编辑区右边（配置里的 `"position": "right"`）；否则（`"bottom"` 或
+    /// 没写）放在下面。新终端和终端按钮使用默认面板，另一侧面板中的终端位置不变。
     pub terminal_right: Option<bool>,
+    /// 是否在面板右侧使用竖向列表管理终端，默认为否。
+    pub terminal_vertical_tabs: Option<bool>,
+    /// 暂停终端内容增强的快捷键，保留终端管理和复制、粘贴；默认关闭。
+    pub terminal_application_priority: Option<bool>,
     /// 是否启用远程模块（经 `ssh` 打开其他主机上的目录），默认为否。
     pub remote_enabled: Option<bool>,
+    /// 是否允许把远程连接的 SSH 登录密码保存在系统的凭据存储中，默认为否；关闭时清除已保存的。
+    pub remote_remember_passwords: Option<bool>,
+    /// 远端目录挂载在本机的位置（SSHFS、Samba 映射的盘符等）：键是远端目录的显示写法
+    /// `目标:/路径`（如 `devbox:/home/me`），值是本机上对应的目录（如 `Z:\`）。
+    ///
+    /// 远端的文件在这些目录之内时，「在文件管理器中显示」「用默认应用打开」改为对本机上
+    /// 对应的位置执行；默认没有。键已规范：路径中没有空段、`.` 和 `..`。
+    pub remote_local_folders: BTreeMap<String, String>,
+    /// 键位方案：`idea` 或 `vscode`；没写时用 `idea`。
+    pub keymap: Option<String>,
+    /// 改过的快捷键：命令名 → 按键写法的数组，空数组表示不设快捷键。
+    pub shortcuts: BTreeMap<String, Vec<String>>,
     /// 是否启用 Git 模块（文件状态、分支、变更视图），默认为否。
     pub git_enabled: Option<bool>,
     /// 发布、推送或同步分支前是否先确认目标远程仓库，默认为是。
     ///
     /// 提示框上勾选「不再询问」后写成 `false`，可在设置中重新打开。
     pub git_confirm_push: Option<bool>,
-    /// `git` 访问网络时是否跟随系统的代理设置，默认为是；`git` 自己配置了代理或环境里已有代理
-    /// 变量时以它们为准。
-    pub git_system_proxy: Option<bool>,
+    /// 是否允许把通过验证的 HTTP(S) 密码保存在系统的凭据存储中，默认为是；关闭时清除已保存的。
+    pub git_remember_credentials: Option<bool>,
+    /// 是否信任所有仓库的配置，默认为否：仓库配置中有会让 `git` 运行命令的设置或钩子时，
+    /// 先询问用户是否信任。
+    pub git_trust_all_repositories: Option<bool>,
+    /// 联网的命令（`git`、检查更新、网络图片）是否跟随系统的代理设置，默认为是；环境里已有代理
+    /// 变量或 `git` 自己配置了代理时以它们为准。
+    pub system_proxy: Option<bool>,
     /// 是否在光标所在行的末尾淡淡地显示最后修改这一行的作者、时间和提交说明，默认为是。
     pub git_inline_blame: Option<bool>,
+    /// 是否在提交视图的更改下方列出最近的提交和提交图，默认为否。
+    pub git_commit_history: Option<bool>,
+    /// 是否在提交视图中显示各文件和各组的增删行数，默认为是。
+    pub git_line_counts: Option<bool>,
     /// 是否定时在后台获取远程仓库的更新，默认为否：获取会连接远程，需要认证的远程可能每次都
     /// 要求操作。
     pub git_auto_fetch: Option<bool>,
-    /// 提交视图是否显示暂存区：分出「已暂存的更改」一组，各项的状态取自暂存区；默认为是，
-    /// 关掉后改用勾选决定提交的内容。
+    /// 提交视图是否使用暂存区视图（按暂存区分组，提交暂存区的内容），默认为否，用勾选决定提交的
+    /// 内容。
     pub git_staging_area: Option<bool>,
+    /// 点击提交视图中的文件时，是否在「未提交的更改」标签中连续显示所有更改并定位到该文件，默认
+    /// 为否，打开这个文件的差异。
+    pub git_combined_diff: Option<bool>,
     /// 在打开的目录下查找仓库的层数，默认见 [`Config::REPOSITORY_SCAN_DEPTH`]，可用范围见
     /// [`Config::REPOSITORY_SCAN_DEPTH_RANGE`]。
     pub repository_scan_depth: Option<usize>,
@@ -215,8 +361,31 @@ pub struct Config {
     /// `git` 程序：完整路径，或在 `PATH` 里查找的程序名；未设置时在 `PATH` 里找 `git`。只用于
     /// 本机的仓库。
     pub git_path: Option<String>,
+    /// 点击工作树时在哪个窗口打开它，默认每次询问。
+    pub git_open_worktree: Option<WorktreeOpen>,
+    /// 拉取、同步时怎样并入上游的提交，默认按 Git 的配置。
+    pub git_pull: Option<PullMode>,
+    /// 日志和文件历史显示在哪里，默认在窗口底部的 Git 面板中。
+    pub git_log_placement: Option<LogPlacement>,
     /// 新建工作树时复制过去的被忽略的文件（gitignore 写法的 glob，如 `.env*`），默认不复制。
     pub git_worktree_copy: Vec<String>,
+    /// 是否在提交视图中用模型生成提交信息，默认为否；模型在 `ai` 一节中设置。
+    pub git_generate_commit_message: Option<bool>,
+    /// 调用模型的接口协议，默认 [`AiProtocol::ChatCompletions`]。
+    pub ai_protocol: Option<AiProtocol>,
+    /// 接口地址，包含版本路径（如 `/v1`）；未设置时使用协议的官方地址。
+    pub ai_base_url: Option<String>,
+    /// 模型名；未设置时不调用模型。
+    pub ai_model: Option<String>,
+    /// 接口的密钥；不需要认证的接口（如本地部署的模型）不设置。
+    pub ai_api_key: Option<String>,
+    /// 等待模型响应的最长时间（秒），默认 [`Config::AI_TIMEOUT`]，可用范围见
+    /// [`Config::AI_TIMEOUT_RANGE`]。
+    pub ai_timeout: Option<u64>,
+    /// 文件树、快速打开、全局搜索和目录监视排除的条目（`files.exclude`），按 `.gitignore`
+    /// 的写法；为 `None` 时使用默认的名单（`winc_search::DEFAULT_EXCLUDE`）。项目配置中的规则
+    /// 追加在用户配置之后。
+    pub files_exclude: Option<Vec<String>>,
     /// 保存时先格式化，默认为否。
     pub format_on_save: Option<bool>,
     /// 保存时不格式化的语言（语言的 id）；手动格式化（`⇧⌥F`）仍然生效。
@@ -231,6 +400,13 @@ pub struct Config {
     ///
     /// 没写的语言自动选择工具。
     pub fix_commands: BTreeMap<String, String>,
+    /// 是否启用语言服务器模块（为打开的文件提供语言服务器），默认为否。
+    pub lsp_enabled: Option<bool>,
+    /// 是否为所有项目直接启动找到的语言服务器，不再询问，默认为否；为否时只直接启动用户为该
+    /// 项目启用过的服务器。
+    pub lsp_auto_start: Option<bool>,
+    /// 按语言标识指定的语言服务器命令。
+    pub lsp_commands: BTreeMap<String, String>,
 }
 
 /// 终端里哪一边的 ⌥ 当 Meta 用；另一边仍然输入 `å`、`∑` 这类字符。
@@ -266,6 +442,22 @@ impl OptionAsMeta {
     }
 }
 
+/// 在终端里右键单击的作用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalRightClick {
+    /// 弹出终端的菜单。
+    #[default]
+    Menu,
+    /// 有所选内容时复制并取消选择，否则粘贴；按住 ⌥（Alt）时仍弹出菜单。
+    CopyOrPaste,
+}
+
+impl TerminalRightClick {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [TerminalRightClick; 2] =
+        [TerminalRightClick::Menu, TerminalRightClick::CopyOrPaste];
+}
+
 /// Vim 模式下无名寄存器与系统剪贴板的同步方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VimClipboard {
@@ -281,6 +473,180 @@ pub enum VimClipboard {
 impl VimClipboard {
     /// 全部取值，按设置菜单中的顺序排列。
     pub const ALL: [Self; 3] = [Self::Register, Self::Yank, Self::Always];
+}
+
+/// 什么时候自动保存有修改的文档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AutoSave {
+    /// 不自动保存。
+    #[default]
+    Off,
+    /// 切换标签、编辑区失去焦点（例如切到终端）或窗口失去焦点时保存。
+    OnFocusChange,
+    /// 停止输入一段时间后保存，切换焦点时也保存。
+    AfterDelay,
+}
+
+impl AutoSave {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Off, Self::OnFocusChange, Self::AfterDelay];
+}
+
+/// 「在文件中查找」打开在哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchStyle {
+    /// 侧栏的搜索面板。
+    Sidebar,
+    /// 浮在窗口中的对话框。
+    Dialog,
+}
+
+impl SearchStyle {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 2] = [Self::Sidebar, Self::Dialog];
+}
+
+/// 把目录拖进已打开目录的窗口时怎样处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FolderDrop {
+    /// 每次询问。
+    #[default]
+    Ask,
+    /// 加为窗口的附加目录。
+    Add,
+    /// 不添加，按落点处理：落在编辑区时打开该目录，落在文件树上时复制进目标目录。
+    Open,
+}
+
+impl FolderDrop {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Ask, Self::Add, Self::Open];
+}
+
+/// 文件树的排序方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeSortOrder {
+    /// 目录在前，同类按名称自然排序。
+    #[default]
+    Name,
+    /// 目录在前，同类按修改时间倒序（最近修改的在前），时间相同时按名称自然排序。
+    Modified,
+}
+
+impl TreeSortOrder {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 2] = [Self::Name, Self::Modified];
+}
+
+/// 拉取当前分支时怎样并入上游的提交。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PullMode {
+    /// 按 Git 的配置（`branch.<分支>.rebase`、`pull.rebase`），都没有配置时合并。
+    #[default]
+    Config,
+    /// 合并（`git pull --no-rebase`）。
+    Merge,
+    /// 把本地提交变基到上游之上（`git pull --rebase`）。
+    Rebase,
+}
+
+impl PullMode {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Config, Self::Merge, Self::Rebase];
+
+    /// 是否变基；按 Git 配置时为 `None`。
+    pub fn rebase(self) -> Option<bool> {
+        match self {
+            Self::Config => None,
+            Self::Merge => Some(false),
+            Self::Rebase => Some(true),
+        }
+    }
+}
+
+/// 调用模型的接口协议：请求的路径、认证的请求头、请求和响应的写法都随协议而定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiProtocol {
+    /// `POST /chat/completions`，`Authorization: Bearer` 认证。
+    #[default]
+    ChatCompletions,
+    /// `POST /responses`，`Authorization: Bearer` 认证。
+    Responses,
+    /// `POST /messages`，`x-api-key` 认证。
+    Messages,
+    /// `POST /interactions`，`x-goog-api-key` 认证。
+    Interactions,
+}
+
+impl AiProtocol {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 4] = [
+        Self::ChatCompletions,
+        Self::Responses,
+        Self::Messages,
+        Self::Interactions,
+    ];
+
+    /// 返回配置文件中的写法。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chatCompletions",
+            Self::Responses => "responses",
+            Self::Messages => "messages",
+            Self::Interactions => "interactions",
+        }
+    }
+
+    /// 返回协议的名称，用于设置中的显示。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "Chat Completions",
+            Self::Responses => "Responses",
+            Self::Messages => "Messages",
+            Self::Interactions => "Interactions",
+        }
+    }
+
+    /// 返回未设置接口地址时使用的官方地址。
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            Self::ChatCompletions | Self::Responses => "https://api.openai.com/v1",
+            Self::Messages => "https://api.anthropic.com/v1",
+            Self::Interactions => "https://generativelanguage.googleapis.com/v1beta",
+        }
+    }
+}
+
+/// 日志和文件历史显示在哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogPlacement {
+    /// 窗口底部、侧栏和编辑区下方的 Git 面板。
+    #[default]
+    Panel,
+    /// 编辑区的标签。
+    Editor,
+}
+
+impl LogPlacement {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 2] = [Self::Panel, Self::Editor];
+}
+
+/// 点击工作树时在哪个窗口打开它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorktreeOpen {
+    /// 每次询问。
+    #[default]
+    Ask,
+    /// 在新窗口中打开，当前窗口不变。
+    NewWindow,
+    /// 在当前窗口中打开，替换当前打开的目录。
+    CurrentWindow,
+}
+
+impl WorktreeOpen {
+    /// 全部取值，按设置菜单中的顺序排列。
+    pub const ALL: [Self; 3] = [Self::Ask, Self::NewWindow, Self::CurrentWindow];
 }
 
 /// Vim 模式下映射生效的模式。
@@ -325,6 +691,8 @@ pub enum RenderWhitespace {
     /// 只显示选中文字里的。
     #[default]
     Selection,
+    /// 只显示行首的。
+    Leading,
     /// 只显示行尾的。
     Trailing,
     /// 全部显示。
@@ -333,12 +701,87 @@ pub enum RenderWhitespace {
 
 impl RenderWhitespace {
     /// 全部选项，顺序与设置中菜单的顺序一致。
-    pub const ALL: [RenderWhitespace; 4] = [
+    pub const ALL: [RenderWhitespace; 5] = [
         RenderWhitespace::None,
         RenderWhitespace::Selection,
+        RenderWhitespace::Leading,
         RenderWhitespace::Trailing,
         RenderWhitespace::All,
     ];
+}
+
+/// 括号对引导线显示哪些括号对。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BracketGuides {
+    /// 不显示。
+    #[default]
+    Off,
+    /// 只显示光标所在的括号对。
+    Active,
+    /// 显示所有括号对。
+    All,
+}
+
+impl BracketGuides {
+    /// 全部取值，顺序与设置中菜单的顺序一致。
+    pub const ALL: [Self; 3] = [Self::Off, Self::Active, Self::All];
+}
+
+/// 编辑区光标的形状；开启 Vim 模式时只用于插入模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorStyle {
+    /// 字符之间的竖线。
+    #[default]
+    Line,
+    /// 覆盖光标处字符的实心块。
+    Block,
+    /// 光标处字符下方的横线。
+    Underline,
+}
+
+impl CursorStyle {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [CursorStyle; 3] = [
+        CursorStyle::Line,
+        CursorStyle::Block,
+        CursorStyle::Underline,
+    ];
+}
+
+/// 光标移动的动画方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SmoothCaret {
+    /// 不播放动画，光标直接出现在新位置。
+    #[default]
+    Off,
+    /// 几乎立即落到新位置，再缓缓停住；连续移动时也不显得滞后。
+    Snappy,
+    /// 沿整段距离平滑移动，远距离跳转时也看得清方向。
+    Gliding,
+}
+
+impl SmoothCaret {
+    /// 全部选项，顺序与设置中菜单的顺序一致。
+    pub const ALL: [SmoothCaret; 3] = [SmoothCaret::Off, SmoothCaret::Snappy, SmoothCaret::Gliding];
+
+    /// 返回配置文件中的写法。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SmoothCaret::Off => "off",
+            SmoothCaret::Snappy => "snappy",
+            SmoothCaret::Gliding => "gliding",
+        }
+    }
+
+    /// 读配置文件中的写法；不认识时返回 `None`。
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(SmoothCaret::Off),
+            "snappy" => Some(SmoothCaret::Snappy),
+            "gliding" => Some(SmoothCaret::Gliding),
+            _ => None,
+        }
+    }
 }
 
 /// Markdown 预览正文的最大宽度：更宽的预览中正文居中、两侧留白。
@@ -396,11 +839,17 @@ pub enum ThemeChoice {
 impl Config {
     /// 编辑区字号的合法范围（点）。
     ///
-    /// 超出范围的值在读入时忽略并报告；上下限为经验值。
+    /// 超出范围的值在读入时忽略并报告；上下限取自调参。
     pub const EDITOR_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+    /// 编辑区行高与字号之比的合法范围。
+    ///
+    /// 下限 1.2：汉字字形接近占满字身，1 倍时上下两行的汉字相接（macOS 上 12 号字实测），1.2 倍时
+    /// 留出约 0.2 个字号的间隙。上限 2 即双倍行距，取自调参：一屏的行数已降到默认的约 77%。
+    /// 超出范围的值在读入时忽略并报告。
+    pub const LINE_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 1.2..=2.0;
     /// 界面字号的合法范围（点）。
     ///
-    /// 超出范围的值在读入时忽略并报告；上下限为经验值。
+    /// 超出范围的值在读入时忽略并报告；上下限取自调参。
     pub const UI_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=24.0;
     /// 界面缩放的合法范围（百分比）。
     ///
@@ -411,7 +860,11 @@ impl Config {
     pub const FONT_WEIGHT_RANGE: std::ops::RangeInclusive<f32> = 100.0..=900.0;
     /// 默认的字重。
     pub const FONT_WEIGHT: u16 = 400;
-    /// 背景图片不透明度的合法范围（百分比）：0 时不显示图片，100 时图片完全盖住底色。
+    /// 长行参考线所在列的可用范围（列）；超出的项在读入时忽略并报告。
+    ///
+    /// 下限 1；上限取自调参，比常见的行宽约定（80、100、120 列）大一个数量级，用于排除写错的值。
+    pub const RULER_RANGE: std::ops::RangeInclusive<usize> = 1..=1000;
+    /// 背景图片不透明度的合法范围（百分比）：0 时不显示图片，100 时图片完全遮住底色。
     ///
     /// 超出范围的值在读入时忽略并报告。
     pub const BACKGROUND_OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.0..=100.0;
@@ -419,7 +872,7 @@ impl Config {
     pub const BACKGROUND_OPACITY: f32 = 15.0;
     /// 制表符长度的合法范围（空格数）。
     ///
-    /// 超出范围的值在读入时忽略并报告；上下限为经验值。
+    /// 超出范围的值在读入时忽略并报告；上下限取自调参。
     pub const TAB_WIDTH_RANGE: std::ops::RangeInclusive<f32> = 1.0..=16.0;
     /// Vim 模式下光标与窗口上下边缘之间保留行数的可用范围（行）。
     ///
@@ -433,6 +886,14 @@ impl Config {
     ///
     /// 超出范围的值在读入时忽略并报告；上限取自调参，更长的等待与不超时无异。
     pub const VIM_TIMEOUT_LEN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=60_000.0;
+    /// 等待模型响应的默认最长时间（秒）。
+    ///
+    /// 取自调参：提交信息的回答很短，响应时间通常远短于 30 秒；推理较慢的模型可在设置中调大。
+    pub const AI_TIMEOUT: u64 = 30;
+    /// 等待模型响应的最长时间的合法范围（秒）。
+    ///
+    /// 超出范围的值在读入时忽略并报告；上限取自调参，更长的等待与服务失去响应无异。
+    pub const AI_TIMEOUT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=600.0;
     /// 查找仓库的默认层数：覆盖「目录 / 分组 / 项目」这样的常见结构；扫描在后台进行，有目录项总数
     /// 的上限，较深的层数不会拖慢界面。
     pub const REPOSITORY_SCAN_DEPTH: usize = 3;
@@ -442,7 +903,7 @@ impl Config {
     pub const REPOSITORY_SCAN_DEPTH_RANGE: std::ops::RangeInclusive<f32> = 1.0..=8.0;
     /// 终端回滚缓冲行数的合法范围。
     ///
-    /// 超出范围的值在读入时忽略并报告；上限 1000000 行为经验值，避免回滚缓冲占用过多内存。
+    /// 超出范围的值在读入时忽略并报告；上限 1000000 行取自调参，限制回滚缓冲占用的内存。
     pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1_000_000.0;
     /// 终端最低对比度的合法范围（WCAG 对比度，1 和 0 都表示不保护）。
     ///
@@ -515,6 +976,30 @@ impl Config {
         self.render(None)
     }
 
+    /// 名为 `name` 的设置（节名加键名如 `editor.size`，或顶层的键如 `theme`）是否写了值；
+    /// 没有这项设置时为否。
+    pub fn is_set(&self, name: &str) -> bool {
+        fields::named(name).is_some_and(|field| (field.write)(self).is_some())
+    }
+
+    /// 去掉名为 `name` 的设置的值，使它回到默认；其余各项不变。
+    pub fn unset(&mut self, name: &str) {
+        let Some(Json::Object(mut root)) = Json::parse(&self.to_json()) else {
+            return;
+        };
+        match name.split_once('.') {
+            Some((section, key)) => {
+                if let Some(Json::Object(values)) = root.get_mut(section) {
+                    values.remove(key);
+                }
+            }
+            None => {
+                root.remove(name);
+            }
+        }
+        *self = Config::parse(&Json::Object(root).compact()).0;
+    }
+
     /// 序列化为缩进 2 个空格的 JSON：各节和各项按 [`SECTIONS`]、[`TOP_LEVEL`] 的顺序写出，只写出
     /// 有值的项。
     ///
@@ -553,12 +1038,19 @@ impl Config {
                 continue;
             }
             let old = old.and_then(Json::as_object);
+            // 没有修改、新位置上也没有的项沿用旧位置上的值。
+            let moved = |field: &Field| {
+                let root = root.filter(|_| !changed(field))?;
+                moved_from(root, name, field.key).cloned()
+            };
             let mut items: Vec<(&str, Json)> = fields
                 .iter()
-                .filter_map(|field| Some((field.key, value(field, old)?)))
+                .filter_map(|field| Some((field.key, value(field, old).or_else(|| moved(field))?)))
                 .collect();
             if let Some(old) = old {
-                let unknown = old.iter().filter(|(key, _)| find(fields, key).is_none());
+                let unknown = old
+                    .iter()
+                    .filter(|(key, _)| find(fields, key).is_none() && !is_moved(name, key));
                 items.extend(unknown.map(|(key, value)| (key.as_str(), value.clone())));
             }
             if !items.is_empty() {
@@ -589,7 +1081,8 @@ impl Config {
         out
     }
 
-    /// 读取项目配置（`root` 下的 `.winc/config.json`），只认 `format` 一节，其他内容报告后忽略。
+    /// 读取项目配置（`root` 下的 `.winc/config.json`），只认 `format`、`files` 两节，其他内容
+    /// 报告后忽略。
     ///
     /// 文件不存在时返回 `None`；无法读取或无法理解的部分与用户配置相同，退回默认值并报告。
     /// 远端主机上的目录没有项目配置：这里只读本机的文件，项目配置管的格式化也只在本机运行。
@@ -620,6 +1113,8 @@ impl Config {
         for (key, value) in object {
             if key == "format" {
                 read_section(&mut config, "format", FORMAT, value, &mut problems);
+            } else if key == "files" {
+                read_section(&mut config, "files", FILES, value, &mut problems);
             } else {
                 problems.push(t!("config-project-unsupported-key", key = key.as_str()));
             }
@@ -653,10 +1148,12 @@ impl Config {
         if original.is_none() || comments {
             let path = path.with_extension("json.bak");
             std::fs::write(&path, &old)?;
+            private_if(base.ai_api_key.is_some(), &path)?;
             backup = Some(Backup { path, comments });
         }
         let text = self.render(original.map(|root| (root, base)));
         write_atomic(path, &text)?;
+        private_if(self.ai_api_key.is_some(), path)?;
         Ok(Saved {
             config: Config::parse(&text).0,
             backup,
@@ -684,6 +1181,23 @@ pub struct Backup {
     pub comments: bool,
 }
 
+/// `secret` 为真（写有接口密钥）时把文件 `path` 设为只有本人可以读写，同一台机器上的其他用户
+/// 读不到；其他平台上不做处理。
+///
+/// # Errors
+///
+/// 修改权限失败时返回 `std::io::Error`。
+fn private_if(secret: bool, path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (secret, path);
+    Ok(())
+}
+
 /// 返回用户级配置文件的路径；无法确定用户目录时返回 `None`。
 ///
 /// - macOS：`~/Library/Application Support/winc/config.json`
@@ -697,8 +1211,15 @@ pub fn config_path() -> Option<PathBuf> {
     Some(dir.join("config.json"))
 }
 
+/// 返回用户主题目录的路径，无法确定用户配置目录时返回 `None`。
+///
+/// 主题存放在 [`config_path`] 对应目录下的 `themes` 子目录中，便携版使用便携数据目录。
+pub fn themes_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("themes"))
+}
+
 /// 返回项目配置文件的路径：`root`（打开的目录）下的 `.winc/config.json`。
-pub(crate) fn project_config_path(root: &Path) -> PathBuf {
+pub fn project_config_path(root: &Path) -> PathBuf {
     root.join(".winc").join("config.json")
 }
 

@@ -268,6 +268,8 @@ cargo test -p winc-app --lib closing_the_shared_window_
 | E03 | Linux arm64 与 glibc 2.28 打包（上游 `6ca408aa`） | fork 只构建 Windows，`release/linux` 已与上游分叉 | 需要 Linux 产物时按上游当前脚本重写，不逐 hunk 合并 | v0.1.970 |
 | E04 | Scoop／winget 安装与 MSI 签名（上游 `e12dd4aa`） | fork 通过本地未签名 NSIS 与 portable zip 发布（F20），不发布这些渠道 | 需要对应渠道时单独接入 | v0.1.970 |
 | E05 | Liquid、Nunjucks 高亮（上游 `89862e7e`） | 依赖上游拆分后的 `crates/winc-app/src/shell_integration/registry.rs`，fork 尚未拆模块 | 先拆 `shell_integration`，再移植 | v0.1.970 |
+| E06 | README 与关于页的 CPUI 品牌、赞助链接（上游 `e5a577a3`、`29c77825`） | 不取 | fork 的 README、关于页与版本号自管 | v0.2.441 |
+| E07 | 删除 `crates/winc-render` 改用 crates.io `cpui-render`（上游 `d970d730`、`ebae6f7d`、`64cb9006`），以及其后以 cpui-render 为前提的 `winc-preview`、`winc-typeset` 改动 | fork 保留 `crates/winc-render`；`winc-preview`、`winc-typeset` 停在 `d970d730^`（`d92e169e`），之后的预览与排版改动逐条评估 | fork 的 emoji 自绘与字体回退在 `winc-render` 内；winc-app 调用侧按 `d970d730^` 的接口对齐 | v0.2.441 |
 
 ## 已移植的上游提交
 
@@ -285,3 +287,5 @@ cargo test -p winc-app --lib closing_the_shared_window_
 | `d7f6831c` | 设置中指定 Git 程序 | `eb5dec49` | 只新增 `Setting::GitPath`，保留 fork 的设置页行布局；`reaches` 门控与其用例未移植（依赖上游把测试 PATH 固定为本机环境的前提） |
 
 移植方式：`git diff <sha>^ <sha> -- <paths> | git apply --reject --whitespace=nowarn`，逐条处理 `.rej`；不使用 `git cherry-pick`，它在分叉基线上会带进上游其他提交的内容。
+
+v0.2.441 阶段 0（12-05 任务）起，不依赖渲染器的 crate（`winc-core`、`winc-editor`、`winc-pty`、`winc-backend`、`winc-config`、`winc-search`、`winc-server`、`winc-syntax`、`winc-vim`、`winc-watch`、`winc-version`、`winc-emoji`、`winc-lsp`、`xtask`）直接镜像到 `upstream/main` @ `fcd78edf`；依赖渲染器的 `winc-render`、`winc-preview`、`winc-typeset` 停在 `d970d730^`（`d92e169e`，见 E07）。fork 在这些 crate 里的自有差异以 `e7d6fefb` 为基线三方合并后保留（F12 的 `is_symlink` 解析、F17 的 `test_util::quiet`），核对清单在 `.trellis/tasks/12-05-sync-upstream-02441/research/crate-sync-merge.md`。上表 8 条的实现已包含在目标版本里，不再逐条核对。

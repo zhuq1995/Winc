@@ -35,6 +35,8 @@ fn osc_sequences_become_events() {
             "\x1b]52;c;?\x07",
             "\x1b]9;done\x07",
             "\x1b]9;4;1;50\x07",
+            "\x1b]9;9;C:\\Users\\me\x07",
+            "\x1b]9;12\x07",
             "\x1b]777;notify;Build;ok\x07",
             "\x07",
         ),
@@ -80,6 +82,49 @@ fn shell_integration_marks_rows_and_reports_commands() {
             Event::Command(CommandMark::Prompt),
         ]
     );
+}
+
+#[test]
+fn a_forged_end_mark_in_the_output_does_not_end_a_signed_command() {
+    let start = format!("\x1b]133;C;nonce={NONCE};cmdline_url=make\x07");
+    let end = format!("\x1b]133;D;2;nonce={NONCE}\x07");
+    let done = |t: &mut Terminal| {
+        let events = t.take_events();
+        let ends = events.iter().filter_map(|event| match event {
+            Event::Command(CommandMark::Done(exit)) => Some(*exit),
+            _ => None,
+        });
+        ends.collect::<Vec<_>>()
+    };
+
+    // 脚本声明结束标记附带随机数：输出中不带随机数或随机数不符的结束标记不采用。
+    let mut t = term(30, 6);
+    feed(&mut t, "\x1b]133;A;signed=1\x07$ \x1b]133;B\x07make\r\n");
+    feed(&mut t, &start);
+    feed(
+        &mut t,
+        "log \x1b]133;D;0\x07\x1b]133;D;0;nonce=other\x07\r\n",
+    );
+    assert!(done(&mut t).is_empty());
+    feed(&mut t, &end);
+    assert_eq!(done(&mut t), [Some(2)]);
+
+    // 没有声明的脚本（其他版本、其他集成）同样结束。
+    let mut t = term(30, 6);
+    feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07make\r\n");
+    feed(&mut t, &start);
+    feed(&mut t, "\x1b]133;D;1\x07");
+    assert_eq!(done(&mut t), [Some(1)]);
+
+    // 换成不带随机数的 shell 后，它的结束标记同样采用。
+    let mut t = term(30, 6);
+    feed(&mut t, "\x1b]133;A;signed=1\x07$ ");
+    feed(&mut t, &start);
+    feed(
+        &mut t,
+        "\x1b]133;A\x07% \x1b]133;C\x07out\r\n\x1b]133;D;3\x07",
+    );
+    assert_eq!(done(&mut t), [Some(3)]);
 }
 
 #[test]
@@ -251,14 +296,14 @@ fn blocks_fit_in_one_message() {
 }
 
 #[test]
-fn a_prompt_the_shell_redraws_is_cleared_not_reflowed() {
+fn a_prompt_the_shell_redraws_stays_visible_without_wrapping() {
     // 两行的提示符，第一行用点填满整行宽。
     let prompt = "out\r\n\x1b]133;A;redraw=1\x07TOP-----END\r\n> ";
     let mut t = term(11, 4);
     feed(&mut t, prompt);
     t.resize(size(8, 4));
-    // 提示符擦成空行、不折行，光标还在第二行：shell 往上退一行正好到第一行重画。
-    assert_eq!(t.screen_text(), "out");
+    // 提示符裁切到新宽度，光标留在第二行，shell 往上退一行即可重画。
+    assert_eq!(t.screen_text(), "out\nTOP-----\n>");
     assert_eq!(t.cursor(), (2, 2));
     feed(&mut t, "\x1b[A\r\x1b[JTOP--END\r\n> ");
     assert_eq!(t.screen_text(), "out\nTOP--END\n>");
@@ -311,13 +356,13 @@ fn clearing_keeps_the_prompt_row() {
 
 #[test]
 fn an_endless_osc_is_cut_off_instead_of_buffered() {
-    // 拆在两段之间的 OSC 照常认。
+    // 拆在两段之间的 OSC 仍然识别。
     let mut t = term(20, 3);
     feed(&mut t, "\x1b");
     feed(&mut t, "]0;hi\x07");
     assert_eq!(t.take_events(), [Event::Title("hi".into())]);
 
-    // 超长且迟迟不结束：超出上限的部分不交给 `vte`，结束之后的字照常显示，OSC 内容不外泄。
+    // 超长且迟迟不结束：超出上限的部分不交给 `vte`，结束之后的字仍然显示，OSC 内容不外泄。
     let chunk = "a".repeat(64 << 10);
     for end in ["\x07", "\x1b\\", "\x1b[1m"] {
         let mut t = term(20, 3);
@@ -412,7 +457,7 @@ fn the_prompt_mark_survives_clearing_the_screen() {
     let after = t.take_blocks().unwrap_or_else(|| before.clone());
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, before[0].id);
-    // 标记仍在屏幕上：改宽度时仍然先擦掉提示符。
+    // 改宽度时提示符标记仍留在屏幕上。
     t.resize(size(20, 6));
     assert!(history_text(&t).is_empty());
 }
@@ -468,12 +513,16 @@ fn a_prompt_that_repaints_stops_counting_once_a_command_runs() {
 
 #[test]
 fn output_cannot_claim_that_a_prompt_repaints() {
-    // 命令输出里的 `redraw=1`（`cat` 录下的日志）不生效，改宽度时不擦除屏幕。
+    // 命令输出里的 `redraw=1` 参数不生效，其所在的行按普通输出重排。
     let mut t = term(20, 4);
     feed(&mut t, "\x1b]133;A\x07$ \x1b]133;B\x07\x1b]133;C\x07\r\n");
     feed(&mut t, "\x1b]133;A;redraw=1\x07log line");
-    t.resize(size(10, 4));
-    assert!(t.screen_text().contains("log line"), "{}", t.screen_text());
+    t.resize(size(6, 4));
+    assert!(
+        t.screen_text().contains("log li\nne"),
+        "{}",
+        t.screen_text()
+    );
 }
 
 #[test]
@@ -483,10 +532,18 @@ fn the_local_prompt_repaints_again_after_a_command_finishes() {
         &mut t,
         "\x1b]133;A;redraw=1\x07$ \x1b]133;B\x07\x1b]133;C\x07\r\n",
     );
-    feed(&mut t, "\x1b]133;D;0\x07\x1b]133;A;redraw=1\x07P> ");
+    feed(
+        &mut t,
+        "\x1b]133;D;0\x07\x1b]133;A;redraw=1\x07P> 1234567890",
+    );
     t.resize(size(10, 4));
-    // 提示符被擦除，等待 shell 收到 SIGWINCH 后重画。
-    assert!(!t.screen_text().contains("P>"), "{}", t.screen_text());
+    // 提示符裁切到新宽度，光标留在提示符所在行。
+    assert!(
+        t.screen_text().ends_with("P> 1234567"),
+        "{}",
+        t.screen_text()
+    );
+    assert_eq!(t.cursor().1, 9);
 }
 
 #[test]

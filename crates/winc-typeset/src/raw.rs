@@ -3,14 +3,20 @@
 use super::*;
 
 impl Cx<'_, '_> {
+    /// 返回当前顶层块内解析之后的改动；不在光标所在的顶层块中时为 [`Drift::NONE`]。
+    pub(super) fn drift(&self) -> Drift {
+        self.raw.as_ref().map_or(Drift::NONE, |raw| raw.drift)
+    }
+
     /// `block` 是否在光标所在的叶子块里（按块里第一处有原文对照的位置判断）。
     pub(super) fn raw_state(&mut self, block: &Block) -> RawState {
         let Some(raw) = &mut self.raw else {
             return RawState::Laid;
         };
         let start = match block {
+            // 空段落（块之间多出的空行）没有对照，取段落的起点。
             Block::Paragraph(inline) | Block::Heading(_, inline) => {
-                (!inline.map.is_empty()).then_some(inline.source)
+                (!inline.map.is_empty() || inline.text.is_empty()).then_some(inline.source)
             }
             Block::Code { map, .. } => map.source(0),
             Block::Rule(at) => *at,
@@ -21,7 +27,7 @@ impl Cx<'_, '_> {
                 .map(|cell| cell.source),
             _ => None,
         };
-        match start {
+        match start.map(|start| raw.drift.moved(start)) {
             Some(start) if raw.leaf.start <= start && start <= raw.parsed_end => {
                 if std::mem::replace(&mut raw.done, true) {
                     // HTML 块生成的其余各块排在代码框下方，作为该块的渲染结果。
@@ -30,7 +36,7 @@ impl Cx<'_, '_> {
                         _ => RawState::Skip,
                     };
                 }
-                // 表格照常排，只有光标所在的那一格显示原文。
+                // 表格仍然排版，只有光标所在的那一格显示原文。
                 if let Block::Table(_, rows, _) = block
                     && let Some(cell) = self.live_cell(rows)
                 {
@@ -114,6 +120,7 @@ impl Cx<'_, '_> {
             y + flow.height + gap * 2.0 + 1.0
         };
         let html = self.raw.as_ref().is_some_and(|r| r.kind == RawKind::Html);
+        let first = out.items.len() as u32;
         let preview = match block {
             Block::Math(..) => self.preview(block, x, below, width, env, out),
             Block::Code { lang, text, .. } if lang == "mermaid" => {
@@ -125,6 +132,7 @@ impl Cx<'_, '_> {
         let Some(preview) = preview.filter(|p| p.height > 0.0) else {
             return flow;
         };
+        out.preview = Some((first, below));
         if !boxed {
             // 原文与渲染结果之间绘制一条细分隔线。
             out.items.push(Item::Fill {
@@ -343,12 +351,9 @@ impl Cx<'_, '_> {
         );
         // 代码块在编辑时同样显示复制按钮，复制围栏之间的代码。
         if fenced && !matches!(lang, "mermaid" | "latex") {
-            let lines: Vec<&str> = text.split('\n').collect();
-            let close = usize::from(lines.len() > 1 && lines.last().is_some_and(|l| is_fence(l)));
-            let code = lines[1.min(lines.len())..lines.len() - close].join("\n");
             out.push(Item::Code {
                 rect,
-                text: code.into(),
+                text: fenced_code(text).into(),
                 diagram: false,
             });
         }

@@ -120,8 +120,9 @@ impl App {
     fn run_git_sync_with(&mut self, others: Vec<PathBuf>, force: bool) {
         self.git.commit.force_others = others.clone();
         self.git_operate_then(t!("git-op-sync").into(), move |git, root| {
-            let (synced, then) =
-                keep_changes(git, root, t!("git-op-sync"), |git| git.sync(root, force))?;
+            let (synced, then) = keep_changes(git, root, t!("git-op-sync"), |git| {
+                git.sync(root, force, None)
+            })?;
             Ok(match synced {
                 Synced::Done(summary) => {
                     push_others(git, &others)?;
@@ -150,7 +151,7 @@ impl App {
                 PushIntent::Publish(_) => winc_editor::git::Outgoing::Publish,
                 _ => winc_editor::git::Outgoing::Upstream,
             };
-            let read = (tool.ok()).map(|git| git.outgoing(&root, target, PUSH_PREVIEW));
+            let read = (tool.ok()).map(|git| git.outgoing(&root, target, "HEAD", PUSH_PREVIEW));
             let (subjects, total) = read.and_then(Result::ok).unwrap_or_default();
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((intent, subjects, total));
         });
@@ -243,10 +244,10 @@ impl App {
         };
         self.git_operate_then(what.into(), move |git, root| {
             let then = match sync {
-                true => keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root))?.1,
+                true => keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root, None))?.1,
                 false => Then::Nothing,
             };
-            let summary = git.push_to(root, &remote, &target, tags, track)?;
+            let summary = git.push_to(root, ("HEAD", &remote, &target), tags, track)?;
             Ok((summary, then))
         });
     }
@@ -488,8 +489,7 @@ impl App {
         let sender = self.git.commit.results.0.clone();
         self.git.commit.busy = true;
         self.run_git_job(move |git, root| {
-            let result =
-                git.and_then(|git| git.commit_status(root, &Cancel::default()).map(Box::new));
+            let result = git.and_then(|git| git.status(root, &Cancel::default()).map(Box::new));
             let _ = sender.send(Outcome::CommitStatus(result, root.to_path_buf(), request));
         });
     }

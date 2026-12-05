@@ -4,6 +4,7 @@ use super::*;
 use swash::FontRef;
 use swash::shape::ShapeContext;
 use swash::zeno::{Fill, Join, Placement, Stroke, Style};
+use winc_emoji as sequence;
 
 /// 字形缓存的键：同一字体槽位、字形、字号和亚像素档位对应同一张位图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,19 +62,21 @@ pub(crate) struct GlyphCache {
     scaler: ScaleContext,
     /// 光栅化后的字形，每一代的上限为 [`GLYPH_CACHE_BYTES`] 字节。
     glyphs: Generations<GlyphKey, Glyph>,
-    /// （槽位，字形，字号×4）→ 前进宽度，逻辑像素。
+    /// （槽位，字形，字号的位模式）→ 前进宽度，逻辑像素。
     pub(crate) advances: FastMap<(u8, u16, u32), f32>,
     /// swash 的整形上下文，复用以避免重复分配。
     shaper: ShapeContext,
     /// emoji 序列 → 整形结果，分新旧两代；序列无法由 emoji 字体合成时为 `None`。
     ///
-    /// 新一代达到 [`SEQUENCE_ENTRIES`] 项时换代：旧的一代释放，仍在使用的项下次查到时搬回
-    /// 新一代，不必重新整形。
+    /// 新一代达到 [`SEQUENCE_ENTRIES`] 项时换代并释放旧一代；
+    /// 旧一代中被查到的项移入新一代，无需重新整形。
     sequences: [FastMap<Box<str>, Option<Rc<Shaped>>>; 2],
+    /// （槽位，一段符号）→ 启用连字整形的结果，分新旧两代，换代方式同 `sequences`；字体没有为
+    /// 该段换用字形时为 `None`。
+    ligated: [ligature::Cache; 2],
 }
 
-/// 整形结果缓存一代的最大项数（项）。文档中出现的不同 emoji 序列通常只有几十种，一屏之内
-/// 远少于该值。
+/// 整形结果缓存一代的最大项数（项）：文档中不同的 emoji 序列通常只有几十种，远少于该值。
 const SEQUENCE_ENTRIES: usize = 1024;
 
 /// 一个 emoji 序列由 emoji 字体合成的结果，长度以字号为单位（乘以字号得到逻辑像素）。
@@ -88,8 +91,8 @@ pub(crate) struct Shaped {
 impl Shaped {
     /// 整个序列的前进宽度，以字号为单位：各字形右边缘中最靠右的位置。
     ///
-    /// 有的字体把一个图形拆成叠在一起的几层，后一层的偏移退回前一层的位置，各层的前进宽度
-    /// 之和大于图形实际占的宽度。
+    /// 部分字体把一个图形拆成重叠的几层，后一层的偏移回到前一层的位置，
+    /// 各层前进宽度之和大于图形的实际宽度。
     pub(crate) fn advance(&self) -> f32 {
         let mut pen = 0.0;
         let mut right = 0.0f32;
@@ -101,7 +104,8 @@ impl Shaped {
     }
 }
 
-/// 字符解析出的字体槽位、字形 id 和前进宽度，见 [`GlyphCache::lookup`]。
+/// 字符解析出的字体槽位、字形 id、前进宽度，以及是否加宽笔画模拟粗体，见
+/// [`GlyphCache::lookup_faux`]。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Resolved {
     /// 字体槽位（见 `Fonts`）。
@@ -110,6 +114,8 @@ pub(crate) struct Resolved {
     pub(crate) glyph: u16,
     /// 前进宽度（逻辑像素）。
     pub(crate) advance: f32,
+    /// 是否加宽笔画模拟粗体：请求粗体而字体自身无法变粗时为真，光栅化时加宽笔画。
+    pub(crate) faux_bold: bool,
 }
 
 impl GlyphCache {
@@ -123,6 +129,7 @@ impl GlyphCache {
             advances: FastMap::default(),
             shaper: ShapeContext::new(),
             sequences: Default::default(),
+            ligated: Default::default(),
         }
     }
 
@@ -157,25 +164,41 @@ impl GlyphCache {
         if font.charmap().map(unit.chars().next()?) == 0 {
             return None;
         }
-        // 按 1 个单位的字号整形，结果即以字号为单位。
-        let mut shaper = self
-            .shaper
-            .builder(font)
-            .size(1.0)
-            .normalized_coords(&face.coords)
-            .build();
-        // 键帽中的变体选择符夹在数字和键帽之间，部分字体的合成规则不含它，整形前去掉。
-        if unit.contains(sequence::KEYCAP) {
-            shaper.add_str(&unit.replace(sequence::VS16, ""));
+        let mut shape = |text: &str| {
+            // 按 1 个单位的字号整形，结果即以字号为单位。
+            let mut shaper = self
+                .shaper
+                .builder(font)
+                .size(1.0)
+                .normalized_coords(&face.coords)
+                .build();
+            shaper.add_str(text);
+            let mut glyphs = Vec::new();
+            shaper.shape_with(|cluster| {
+                glyphs.extend(cluster.glyphs.iter().map(|g| (g.id, g.x, g.y, g.advance)));
+            });
+            // 变体选择符、连接符在部分字体中留下没有宽度的空字形，不绘制。
+            glyphs.retain(|&(id, .., advance)| id != 0 || advance > 0.0);
+            glyphs
+        };
+        // 键帽的合成规则依字体而定：有的不含夹在数字和键帽之间的变体选择符，有的要求含有。
+        // 先去掉选择符整形，未合成一个字形时按原序列再整形一次，取字形较少的结果。
+        let mut glyphs = if unit.contains(sequence::KEYCAP) && unit.contains(sequence::VS16) {
+            let bare = shape(&unit.replace(sequence::VS16, ""));
+            let full = if bare.len() > 1 {
+                shape(unit)
+            } else {
+                Vec::new()
+            };
+            if full.is_empty() || bare.len() <= full.len() {
+                bare
+            } else {
+                full
+            }
         } else {
-            shaper.add_str(unit);
-        }
-        let mut glyphs = Vec::new();
-        shaper.shape_with(|cluster| {
-            glyphs.extend(cluster.glyphs.iter().map(|g| (g.id, g.x, g.y, g.advance)));
-        });
-        // 变体选择符、连接符在部分字体中留下没有宽度的空字形，不绘制。
-        glyphs.retain(|&(id, .., advance)| id != 0 || advance > 0.0);
+            shape(unit)
+        };
+        glyphs.shrink_to_fit();
         (!glyphs.is_empty()).then_some(Shaped { slot, glyphs })
     }
 
@@ -209,7 +232,7 @@ impl GlyphCache {
             let c = chars[at];
             let joined = chars
                 .get(at + 1)
-                .is_some_and(|&next| sequence::joins(c, next));
+                .is_some_and(|&next| sequence::may_join(c, next));
             let len = if joined {
                 sequence::sequence_len(chars[at..].iter().copied())
             } else {
@@ -281,16 +304,15 @@ impl GlyphCache {
     /// 清空字形缓存（不含前进宽度缓存）。
     pub(crate) fn clear(&mut self) {
         self.glyphs.clear();
+        // 槽位随字体重新编排，按槽位记下的整形结果不再适用。
+        self.ligated = Default::default();
     }
 
-    /// 解析字符 `c` 在字体 `kind`、字号 `size`（逻辑像素）下的字体槽位、字形 id 和前进宽度。
+    /// 解析字符 `c` 在字体 `kind`、样式 `faux`、字号 `size`（逻辑像素）下的字体槽位、字形 id 和
+    /// 前进宽度。
     ///
-    /// 前进宽度带缓存；绘制一个字符只解析一次，测量宽度和绘制字形都使用该结果。
-    pub(crate) fn lookup(&mut self, kind: FontKind, size: f32, c: char) -> Resolved {
-        self.lookup_faux(kind, Faux::default(), size, c)
-    }
-
-    /// 与 [`Self::lookup`] 相同，但模拟粗体时前进宽度加上笔画加宽的量。
+    /// 粗体先用字体自身的粗体（见 [`Fonts::resolve_bold`]），无法变粗时加宽笔画，前进宽度加上加宽
+    /// 的量。前进宽度带缓存；绘制一个字符只解析一次，测量宽度和绘制字形都使用该结果。
     pub(crate) fn lookup_faux(
         &mut self,
         kind: FontKind,
@@ -298,9 +320,16 @@ impl GlyphCache {
         size: f32,
         c: char,
     ) -> Resolved {
-        let (slot, glyph) = self.fonts.resolve(kind, c);
+        let (slot, glyph, faux_bold) = if faux.bold {
+            self.fonts.resolve_bold(kind, c)
+        } else {
+            let (slot, glyph) = self.fonts.resolve(kind, c);
+            (slot, glyph, false)
+        };
         let fonts = &self.fonts;
-        let key = (slot, glyph, (size * 4.0) as u32);
+        // 按字号的原值区分：相近的字号（13.0 与 13.2）共用一项时，后量的沿用先量的前进宽度，
+        // 文字的间距与字形的大小不符。
+        let key = (slot, glyph, size.to_bits());
 
         if self.advances.len() >= ADVANCE_CACHE_ENTRIES && !self.advances.contains_key(&key) {
             self.advances = FastMap::default();
@@ -317,11 +346,12 @@ impl GlyphCache {
         Resolved {
             slot,
             glyph,
-            advance: if faux.bold && !c.is_whitespace() {
+            advance: if faux_bold && !c.is_whitespace() {
                 advance + size * BOLD_RATIO
             } else {
                 advance
             },
+            faux_bold,
         }
     }
 
@@ -512,6 +542,8 @@ fn merge_coverage(dst: &mut [u8], at: Placement, src: &[u8], from: Placement) {
         }
     }
 }
+
+mod ligature;
 
 #[cfg(test)]
 mod tests;

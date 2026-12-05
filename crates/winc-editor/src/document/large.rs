@@ -20,24 +20,20 @@ use winc_core::text::{EditBuffer, Line, Lines};
 use winc_i18n::t;
 
 use crate::document::encoding::UTF8_BOM;
+use crate::document::progress::ReadProgress;
+pub(crate) use winc_search::{LINE_CAP, complete_prefix, visible_len};
 
-/// 一行最多能访问的字节数（字节，16 MiB）。
-///
-/// 原文件中有更长的行时只读打开，行内超出的部分不可访问。
-pub(crate) const LINE_CAP: usize = 16 << 20;
-/// 相邻检查点之间的最大行数（行）。
-///
-/// 与 [`CHECKPOINT_BYTES`] 任一条件满足即设置新的检查点。
+/// 相邻检查点之间的行数（行）：隔了该行数、并且相距不少于 [`CHECKPOINT_MIN_BYTES`] 时设置
+/// 新的检查点。
 const CHECKPOINT_LINES: u64 = 64;
-/// 相邻检查点之间的最大字节数（字节，64 KiB）。
-///
-/// 与 [`CHECKPOINT_LINES`] 任一条件满足即设置新的检查点。
+/// 相邻检查点之间的最大字节数（字节，64 KiB）：超过时不论行数都设置新的检查点。
 const CHECKPOINT_BYTES: u64 = 64 << 10;
-/// 顺序扫描时每次读取的字节数（字节，128 KiB）。
-///
-/// 建索引只有解码与统计的开销，扫描的耗时因此趋近磁盘的顺序读取带宽，再增大也不会明显缩短建索引
-/// 的时间，反而使释放后的缓冲在分配器中多占用内存。该值取自调参，作用范围限于顺序扫描。
+/// 相邻检查点之间的最小字节数（字节，4 KiB）。
+const CHECKPOINT_MIN_BYTES: u64 = 4 << 10;
+/// 按顺序读取时每次最多读取的字节数（字节，128 KiB）。
 const CHUNK: usize = 128 << 10;
+/// 建索引时每次读取的字节数（字节，1 MiB）。
+const SCAN_CHUNK: usize = 1 << 20;
 /// 建索引时每段至少包含的字节数（字节，32 MiB）。
 ///
 /// 线程数为 `size / SEGMENT_MIN`，限制在 1 到 [`MAX_WORKERS`]（且不超过 CPU 核数）之间，
@@ -118,15 +114,43 @@ impl LargeText {
     ///
     /// 读取文件失败时返回对应的 `std::io::Error`。
     pub fn open(file: impl Into<Handle>) -> io::Result<Self> {
-        Self::open_with(file.into(), LINE_CAP)
+        Self::open_with(file.into(), LINE_CAP, None)
     }
 
-    fn open_with(file: Handle, line_cap: usize) -> io::Result<Self> {
+    /// 与 [`LargeText::open`] 相同，扫描过的字节计入 `progress`。
+    pub(crate) fn open_counting(file: Handle, progress: Option<&ReadProgress>) -> io::Result<Self> {
+        Self::open_with(file, LINE_CAP, progress)
+    }
+
+    /// 打开远端的大文件 `remote`：在本机的副本 `copy`（内容已与 `remote` 相同）上建索引和按需
+    /// 读取，界面线程上的读取不等待远端（见 `winc_backend::remote::forbid_blocking`）。`modified`
+    /// 是复制时远端文件的修改时间。耗时与文件大小成正比，应在后台线程调用。
+    ///
+    /// # Errors
+    ///
+    /// 读取副本失败时返回对应的 `std::io::Error`。
+    pub(crate) fn open_mirror(
+        remote: Handle,
+        copy: std::fs::File,
+        modified: Option<Stamp>,
+    ) -> io::Result<Self> {
+        let mut text = Self::open_with(Handle::from(copy.try_clone()?), LINE_CAP, None)?;
+        text.original.mirror = Some(Mirror::new(remote, copy));
+        text.original.mtime = modified;
+        Ok(text)
+    }
+
+    fn open_with(
+        file: Handle,
+        line_cap: usize,
+        progress: Option<&ReadProgress>,
+    ) -> io::Result<Self> {
         let size = file.metadata()?.len;
         let cores = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(MAX_WORKERS);
-        let original = Original::open(file, (size / SEGMENT_MIN).clamp(1, cores as u64))?;
+        let workers = (size / SEGMENT_MIN).clamp(1, cores as u64);
+        let original = Original::open(file, workers, progress)?;
 
         let pieces = if original.len > 0 {
             vec![Piece {
@@ -181,7 +205,12 @@ impl LargeText {
     ///
     /// 片段引用原文件中的字节，原文件变化后再保存会写出错误的内容。只在末尾追加（例如日志）
     /// 时，片段引用的部分没有变化，仍然可以写出；追加的内容不在文档中，保存后被文档的内容覆盖。
+    /// 远端的原文：片段引用的是本机的副本，只有本进程能写，总是返回 `false`；远端的文件被修改
+    /// 由文档的磁盘同步发现。
     pub fn original_changed(&self) -> bool {
+        if self.original.mirror.is_some() {
+            return false;
+        }
         let Ok(metadata) = self.original.file.metadata() else {
             return true;
         };
@@ -209,7 +238,7 @@ impl LargeText {
         if !only_original || !self.added.is_empty() {
             return None;
         }
-        let metadata = self.original.file.metadata().ok()?;
+        let metadata = self.original.source().metadata().ok()?;
         let size = metadata.len;
         if size <= self.original.size {
             return None;
@@ -219,6 +248,10 @@ impl LargeText {
         let o = &self.original;
         if !o.tail_intact() {
             return None;
+        }
+        // 远端的原文：先把追加的部分取回到副本，之后的扫描都在副本上进行。
+        if let Some(mirror) = &o.mirror {
+            mirror.fetch(o.size, size).ok()?;
         }
 
         // 末尾尚未写完的多字节字符暂不接入，留到下一次。
@@ -240,7 +273,7 @@ impl LargeText {
             byte: line_byte,
             char: line_char,
         };
-        let mut segment = scan_segment(&o.file, o.base, line_byte, new_len).ok()?;
+        let mut segment = scan_segment(&o.file, o.base, line_byte, new_len, None).ok()?;
         if !segment.utf8 || segment.end < new_len {
             return None;
         }

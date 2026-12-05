@@ -150,14 +150,9 @@ fn the_watcher_runs_from_the_windows_installation() {
 #[cfg(unix)]
 #[test]
 fn the_run_script_converts_the_path_and_keeps_the_arguments() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = crate::test_util::scratch("wsl-run-file");
-    let write_script = |name: &str, text: String| {
-        let path = dir.join(name);
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
+    let write_script =
+        |name: &str, text: String| winc_backend::testing::write_script(&dir.join(name), &text);
     let program = dir.join("my helper");
     write_script("my helper", "#!/bin/sh\nprintf '%s|' \"$@\"\n".to_owned());
     write_script(
@@ -340,7 +335,7 @@ fn only_variables_set_on_the_command_are_forwarded() {
         "GIT_TERMINAL_PROMPT:GIT_ASKPASS/pu:SSH_ASKPASS_PROMPT/w"
     );
 
-    // 部分提交设置了临时暂存区：照常传递。
+    // 部分提交设置了临时暂存区：仍然传递。
     command.env("GIT_INDEX_FILE", "/tmp/my index");
     command.env("WSLENV", GIT_ENV);
     assert_eq!(
@@ -349,7 +344,7 @@ fn only_variables_set_on_the_command_are_forwarded() {
     );
 
     // 没有 `WSLENV` 的命令不受影响。
-    let mut command = Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     drop_unset(&mut command);
     assert!(command.get_envs().all(|(name, _)| name != "WSLENV"));
 }

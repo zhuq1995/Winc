@@ -18,6 +18,23 @@ fn names(language: &str, text: &str) -> Vec<String> {
 }
 
 #[test]
+fn jai_declarations_skip_local_bindings_comments_and_here_strings() {
+    let source = "Point :: struct {}\nusing B :: #import \"Basic\";\nLIMIT :: (2 + 3);\n\
+                  msg :: #string END\nfake :: () {}\nEND;\n\
+                  /* /* inner */\nhidden :: () {}\n*/\nmain::() {\n    x := LIMIT;\n}\n";
+    assert_eq!(
+        outline("jai", source),
+        [
+            ("Point".into(), "类型", None),
+            ("B".into(), "模块", None),
+            ("LIMIT".into(), "变量", None),
+            ("msg".into(), "变量", None),
+            ("main".into(), "函数", None),
+        ]
+    );
+}
+
+#[test]
 fn rust_items_and_impls() {
     // 样本的 `//!` 注释和块注释中各含有一个 `fn`，二者都不应被识别为符号。
     let text = "\
@@ -314,4 +331,141 @@ void prototype(void);
             ("uart_send".into(), "函数", None),
         ]
     );
+}
+
+#[test]
+fn cpp_header_members_with_wrapped_signatures_and_inline_bodies() {
+    let text = r"namespace example {
+class Conversion {
+public:
+    void set_destination(int id) { destination = id; }
+    void add(const std::vector<Location>& rows,
+             const std::vector<unsigned>& limits) {
+        record(rows, limits);
+    }
+    const std::pair<int, int>& destination_at(
+            unsigned row)
+            const {
+        return lookup(row);
+    }
+    int count() const
+    {
+        return destination;
+    }
+    void declaration(const std::vector<Location>& rows,
+                     unsigned limit);
+};
+}
+";
+    for extension in ["h", "hpp"] {
+        assert_eq!(
+            outline(extension, text),
+            [
+                ("example".into(), "模块", None),
+                ("Conversion".into(), "类型", None),
+                ("set_destination".into(), "方法", Some("Conversion".into())),
+                ("add".into(), "方法", Some("Conversion".into())),
+                ("destination_at".into(), "方法", Some("Conversion".into())),
+                ("count".into(), "方法", Some("Conversion".into())),
+            ]
+        );
+    }
+    let found = symbols(&Rope::from_str(text), winc_syntax::detect("x.h"));
+    assert_eq!((found[3].line, found[3].col, found[3].depth), (4, 9, 1));
+}
+
+#[test]
+fn cpp_members_with_constructors_comments_defaults_and_trailing_parts() {
+    let text = r#"class Store {
+public:
+    explicit Store(int size,
+                   int limit) : size_(size), limit_{limit} {
+        Guard guard(size,
+                    limit);
+        if (size &&
+            limit) {
+        }
+    }
+    Store(const Store& other,
+          int limit) {
+        copy(other);
+    }
+    Store(Store&&) = delete;
+    Store(int size);
+    ~Store() { release(); }
+    void commented(int first,  // the first; isn't checked
+                   int second /* (unbalanced */) {
+    }
+    void defaulted(const std::string& name = "x;{",
+                   int limit = compute(1)) {
+    }
+    [[nodiscard]] int attributed(int first,
+                                 int second) const {
+    }
+    auto trailing(int first,
+                  int second) -> std::vector<int> {
+    }
+    void guarded(int first,
+                 int second) noexcept(true) override {
+    }
+    void optional(std::vector<int> values = {});
+    int field(1), other(2);
+};
+namespace tools {
+    void indented(int first,
+                  int second) {
+    }
+    helper(int first,
+           int second) {
+    }
+}
+"#;
+    for extension in ["h", "hpp"] {
+        assert_eq!(
+            names(extension, text),
+            [
+                "Store",
+                "Store",
+                "Store",
+                "~Store",
+                "commented",
+                "defaulted",
+                "attributed",
+                "trailing",
+                "guarded",
+                "tools",
+                "indented",
+            ]
+        );
+    }
+    let found = symbols(&Rope::from_str(text), winc_syntax::detect("x.hpp"));
+    assert!(found[1..9].iter().all(|s| s.kind == SymbolKind::Method));
+    assert_eq!((found[1].line, found[1].col), (2, 13));
+    assert_eq!((found[3].line, found[3].col), (16, 4));
+
+    // 超过行数上限的签名不列出。
+    let long = format!(
+        "class A {{\n    void f(int a,{}\n           int b) {{\n    }}\n}};\n",
+        "\n".repeat(20)
+    );
+    assert_eq!(names("hpp", &long), ["A"]);
+}
+
+/// 回归：Lua 长注释、长字符串中的行被当成定义。
+#[test]
+fn lua_long_brackets_hide_their_lines() {
+    let text = concat!(
+        "--[[\nfor var=exp1,exp2,exp3 do\nend\nvar 从 exp1 变化到 exp2\nlocal hidden = 1\n--]]\n",
+        "function get5x(x)\n    return 5 * x\nend\n",
+        "local text = [==[\nfunction inside()\n]] 还没有结束\n]==]\n",
+        "local a = [[同一行结束]] local b = 2\n",
+        "--[[ 同一行结束 ]]\nfunction after()\nend\n",
+    );
+    assert_eq!(names("lua", text), ["get5x", "after"]);
+    // 引号中的、行注释中不紧跟注释符的 `[[` 不是开头。
+    let text = concat!(
+        "local s = find(\"[[\", '\\'[[')\nfunction quoted()\nend\n",
+        "-- 见 [[ 的写法\nfunction commented()\nend\n",
+    );
+    assert_eq!(names("lua", text), ["quoted", "commented"]);
 }

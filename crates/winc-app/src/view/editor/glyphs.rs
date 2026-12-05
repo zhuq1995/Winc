@@ -99,19 +99,29 @@ pub(super) fn wrapped_spans(
     }
 }
 
-/// 第 `col` 个字符（空格或制表符）在 `mode` 下是否显示；`trailing` 是行尾空白开始的列，
-/// `selected` 表示该列是否在选区内。
+/// 第 `col` 个字符（空格或制表符）在 `mode` 下是否显示；`boundary` 是行首空白结束或行尾
+/// 空白开始的列（见 [`whitespace_boundary`]），`selected` 表示该列是否在选区内。
 pub(in crate::view) fn whitespace_shown(
     mode: RenderWhitespace,
     col: usize,
-    trailing: usize,
+    boundary: usize,
     selected: impl FnOnce() -> bool,
 ) -> bool {
     match mode {
         RenderWhitespace::None => false,
         RenderWhitespace::Selection => selected(),
-        RenderWhitespace::Trailing => col >= trailing,
+        RenderWhitespace::Leading => col < boundary,
+        RenderWhitespace::Trailing => col >= boundary,
         RenderWhitespace::All => true,
+    }
+}
+
+/// 返回绘制行首或行尾空白时所需的边界列：行首空白结束的列、行尾空白开始的列，其他模式为行长。
+pub(in crate::view) fn whitespace_boundary(mode: RenderWhitespace, chars: &[char]) -> usize {
+    match mode {
+        RenderWhitespace::Leading => chars.iter().take_while(|c| matches!(c, ' ' | '\t')).count(),
+        RenderWhitespace::Trailing => trailing_whitespace(chars),
+        _ => chars.len(),
     }
 }
 
@@ -325,8 +335,8 @@ pub(in crate::view) fn draw_grid_char(
 ) -> usize {
     let c = chars[col];
     let next = chars.get(col + 1).copied();
-    if next.is_some_and(|next| winc_render::continues_sequence(c, next)) {
-        let len = winc_render::sequence_len(chars[col..].iter().copied());
+    if next.is_some_and(|next| winc_emoji::may_join(c, next)) {
+        let len = winc_emoji::sequence_len(chars[col..].iter().copied());
         let unit: String = chars[col..col + len].iter().collect();
         let span = chars[col..col + len].iter().map(|&c| cells(c)).sum();
         if len > 1 && frame.cell_sequence(font, size, x, baseline, cell, span, &unit, color, clip) {

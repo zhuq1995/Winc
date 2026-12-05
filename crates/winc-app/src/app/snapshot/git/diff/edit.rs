@@ -233,7 +233,7 @@ fn find_in_a_commit_diff_follows_the_editor_rules() {
     let old = format!("a -> b\nleft only\n{wide}");
     let new = format!("a -> b\nright only\n{wide}");
     app.editor
-        .show_diff_in(None, "main.rs", DiffView::new(side(&old), side(&new)));
+        .show_diff_in(None, "main.rs", DiffView::new(side(&old), side(&new)), None);
     paint(&mut app);
     let set_read = |app: &mut App, side: usize, range: (usize, usize)| {
         let view = app

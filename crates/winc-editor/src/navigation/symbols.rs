@@ -1,10 +1,11 @@
-//! 提取文件中的符号，供「转到符号」使用（在 ⌘P 面板中输入 `@`）。
+//! 提取文件中的符号，供「转到符号」（或在快速打开中输入 `@`）和侧栏底部的大纲使用。
 //!
 //! 与 [`crate::navigation::definition`] 相同，本模块逐行用正则识别常见写法，不接入语言服务器。
 //! 识别的符号包括函数、方法、类型、模块、顶层的常量和变量、Markdown 标题、配置文件的小节。
 //!
 //! 符号的归属按缩进（Markdown 为标题级别）判断：位于其前、层级更浅且距离最近的类型、函数、
-//! 模块或标题是它的上级；直接位于类型或模块之下的函数记为方法。
+//! 模块或标题是它的上级；直接位于类型或模块之下的函数记为方法。层级记在 [`Symbol::depth`]，
+//! 两个列表据此缩进或排成树。
 
 use std::sync::LazyLock;
 
@@ -130,6 +131,21 @@ static METHOD: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// 带缩进的 C++ 函数开头：可选的 `[[属性]]`、返回类型（可含空格，例如模板实参之间），其后是
+/// 名字和左括号。构造函数和析构函数没有返回类型，名字可以带 `~`。
+static C_MEMBER_START: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"^\s+(?:\[\[[^\]]*\]\]\s*)*(?P<head>[A-Za-z_][\w:<>,*&\s]*[\s*&])?(?P<name>~?IDENT)\s*\(",
+    )
+});
+
+/// 向后读取函数签名的行数上限（行）：每个参数各占一行时可容纳十余个参数，超出时不列出该函数。
+const C_SIGNATURE_LINES: usize = 16;
+
+/// 向后读取函数签名的字节数上限（字节）：[`C_SIGNATURE_LINES`] 行、每行 256 字节，用于限制
+/// 单行极长的文件中每个候选行的读取量。
+const C_SIGNATURE_BYTES: usize = 4096;
+
 /// C、C++ 的函数定义：行首（无缩进）是返回类型，其后是名字和左括号，该行不含分号。
 static C_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"^(?P<head>[A-Za-z_][\w:<>,*&\s]*[\s*&])(?P<name>[A-Za-z_~][\w:~]*)\s*\([^;]*$")
@@ -182,6 +198,18 @@ static TOP_VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
 /// Python 模块顶层（行首无缩进）的赋值；`==` 比较不算。
 static PY_ASSIGN: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^(?P<name>IDENT)\s*(?::[^=]*)?=(?:[^=]|$)"));
+
+/// Jai 的声明以名字和冒号开头；双冒号后面的值决定是类型、过程、模块还是普通常量。
+static JAI_DECL: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?x) ^\s*(?:using\s+)?(?P<name>IDENT)\s*:
+        (?: :\s* (?:
+            (?P<ty>struct|enum_flags|enum|union|interface)\b
+          | (?P<module>\#import\b)
+          | (?P<proc>\(\s*(?:\)|$|(?:using\s+)?IDENT(?:\s*,\s*IDENT)*\s*:))
+        ))?",
+    )
+});
 
 /// shell 函数：`name() {` 或 `function name {`。
 static SHELL_FUNCTION: LazyLock<Regex> =
@@ -267,7 +295,18 @@ pub fn symbols(text: &Rope, language: &Language) -> Vec<Symbol> {
         let recognized = if c_family {
             let recognized = recognize_c(content, &c);
             c.advance(content);
-            recognized.or_else(|| recognize(content, language))
+            recognized
+                .or_else(|| recognize(content, language))
+                .or_else(|| {
+                    let indent = indent_width(content);
+                    let parent = parents.iter().rev().find(|(level, ..)| *level < indent)?;
+                    let owner = match parent {
+                        (_, name, SymbolKind::Type) => Some(name.as_str()),
+                        (_, _, SymbolKind::Module) => None,
+                        _ => return None,
+                    };
+                    recognize_c_member(text, i, content, indent, owner)
+                })
         } else {
             recognize(content, language)
         };
@@ -319,12 +358,16 @@ pub fn symbols(text: &Rope, language: &Language) -> Vec<Symbol> {
     found
 }
 
-/// 逐行跟踪注释和多行字符串的状态，用于跳过其中的行：块注释、Python 的三引号字符串、
-/// Markdown 的围栏代码块。
+/// 逐行跟踪注释和多行字符串的状态，用于跳过其中的行：块注释、长括号（Lua 的 `[[…]]`、
+/// `--[[…]]`）、Python 的三引号字符串、Markdown 的围栏代码块。
 #[derive(Default)]
 struct Skip {
-    /// 位于块注释内。
-    block_comment: bool,
+    /// Jai 的嵌套注释和 `#string` 定界符由高亮器跟踪。
+    jai: winc_syntax::LineState,
+    /// 位于块注释内时，结束它的写法。
+    block_comment: Option<&'static str>,
+    /// 位于长括号内时，结束它的写法（`]`、若干个 `=`、`]`）。
+    long_bracket: Option<String>,
     /// 位于三引号字符串内。
     docstring: bool,
     /// 位于 Markdown 的围栏代码块内。
@@ -334,6 +377,11 @@ struct Skip {
 impl Skip {
     /// 是否应跳过 `content` 这一行（位于注释、多行字符串或代码块内）；同时更新跨行状态。
     fn line(&mut self, content: &str, language: &Language) -> bool {
+        if language.id == "jai" {
+            let quoted = self.jai.is_quoted();
+            self.jai = winc_syntax::scan(language, content, self.jai);
+            return quoted;
+        }
         let trimmed = content.trim_start();
 
         if language.id == "markdown" {
@@ -344,16 +392,26 @@ impl Skip {
             return self.fence;
         }
 
-        // 只跟踪语言的第一种块注释写法，其余写法很少出现在符号所在的行附近。
-        if let Some(&(open, close)) = language.block_comments.first() {
-            if self.block_comment {
-                self.block_comment = !content.contains(close);
-                return true;
-            }
+        if let Some(close) = self.block_comment {
+            self.block_comment = (!content.contains(close)).then_some(close);
+            return true;
+        }
+        for &(open, close) in language.block_comments {
             if let Some(rest) = trimmed.strip_prefix(open) {
-                self.block_comment = !rest.contains(close);
+                self.block_comment = (!rest.contains(close)).then_some(close);
                 return true;
             }
+        }
+
+        if let Some(comment) = language.long_brackets {
+            if let Some(close) = &self.long_bracket {
+                if content.contains(close.as_str()) {
+                    self.long_bracket = None;
+                }
+                return true;
+            }
+            // 开头所在的行按其余规则处理：`local text = [[` 是定义，`--[[` 是注释。
+            self.long_bracket = long_bracket_left_open(content, comment);
         }
 
         if language.triple_quotes {
@@ -372,6 +430,45 @@ impl Skip {
             .iter()
             .any(|comment| trimmed.starts_with(comment) && !trimmed.starts_with("#define"))
     }
+}
+
+/// `content` 中有长括号的开头（`[`、若干个 `=`、`[`）而没有在本行结束时，返回结束它的写法。
+///
+/// 引号中的内容除外；行注释 `comment` 之后只有紧跟的长括号是开头，其余到行尾都是注释。
+fn long_bracket_left_open(content: &str, comment: &str) -> Option<String> {
+    let bytes = content.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if let quote @ (b'"' | b'\'') = bytes[at] {
+            at += 1;
+            while at < bytes.len() && bytes[at] != quote {
+                at += 1 + usize::from(bytes[at] == b'\\');
+            }
+            at += 1;
+            continue;
+        }
+        let rest = &content[at..];
+        let commented = rest.starts_with(comment);
+        let open = at + if commented { comment.len() } else { 0 };
+        let after = &content[open..];
+        let level = after.strip_prefix('[').map(|inner| {
+            let level = inner.bytes().take_while(|&b| b == b'=').count();
+            (level, inner[level..].starts_with('['))
+        });
+        match level {
+            Some((level, true)) => {
+                let close = format!("]{}]", "=".repeat(level));
+                let body = open + level + 2;
+                match content[body..].find(&close) {
+                    Some(end) => at = body + end + close.len(),
+                    None => return Some(close),
+                }
+            }
+            _ if commented => return None,
+            _ => at += rest.chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    None
 }
 
 /// 是否是 C 系语言（C、C++、Objective-C）。
@@ -462,6 +559,121 @@ fn recognize_c(
     None
 }
 
+/// 识别类型或命名空间内带缩进的 C++ 函数定义（包括按 C 高亮的 `.h`），返回值同 [`recognize`]。
+///
+/// 签名可以折成多行，函数体可以与左花括号同一行；只有声明没有函数体时不识别。`owner` 是所在
+/// 类型的名字：没有返回类型的只认与它同名的构造函数和析构函数。名字的行列是它原来的位置。
+fn recognize_c_member(
+    text: &Rope,
+    line: usize,
+    content: &str,
+    indent: usize,
+    owner: Option<&str>,
+) -> Option<(String, SymbolKind, usize, usize, Option<String>)> {
+    let caps = C_MEMBER_START.captures(content)?;
+    let name = caps.name("name")?;
+    let first = content.split_whitespace().next()?;
+    if NOT_NAMES.contains(&name.as_str())
+        || NOT_NAMES.contains(&first)
+        || C_STATEMENTS.contains(&first)
+    {
+        return None;
+    }
+    if caps.name("head").is_none() && owner != Some(name.as_str().trim_start_matches('~')) {
+        return None;
+    }
+    let mut signature = CSignature::default();
+    let mut bytes = content.len();
+    let mut body = signature.scan(&content[caps.get(0)?.end()..]);
+    let mut next = String::new();
+    for slice in text.lines_at(line + 1).take(C_SIGNATURE_LINES) {
+        bytes += slice.len_bytes();
+        if body.is_some() || bytes > C_SIGNATURE_BYTES {
+            break;
+        }
+        next.clear();
+        next.extend(slice.chunks());
+        body = signature.scan(&next);
+    }
+    if body != Some(true) {
+        return None;
+    }
+    let col = content[..name.start()].chars().count();
+    Some((
+        name.as_str().to_owned(),
+        SymbolKind::Function,
+        col,
+        indent,
+        None,
+    ))
+}
+
+/// 逐行读取函数左括号之后的内容，判断签名之后是函数体还是声明的结尾。
+struct CSignature {
+    /// 尚未闭合的圆括号层数；从参数列表内开始，为 0 时位于参数列表之后。
+    depth: usize,
+    /// 位于块注释内。
+    comment: bool,
+}
+
+impl Default for CSignature {
+    fn default() -> Self {
+        Self {
+            depth: 1,
+            comment: false,
+        }
+    }
+}
+
+impl CSignature {
+    /// 读入一行 `line`：读到函数体的左花括号或构造函数初始化列表的 `:` 时返回 `Some(true)`，
+    /// 读到声明的结尾或函数签名中不会出现的符号时返回 `Some(false)`，尚无结论时返回 `None`。
+    ///
+    /// 注释、字符串和字符字面量中的内容不参与判断；圆括号内（参数、默认值、`noexcept(…)`）
+    /// 只计括号层数。
+    fn scan(&mut self, line: &str) -> Option<bool> {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let next = bytes.get(i + 1).copied();
+            if self.comment {
+                let closed = bytes[i] == b'*' && next == Some(b'/');
+                self.comment = !closed;
+                i += if closed { 2 } else { 1 };
+                continue;
+            }
+            match bytes[i] {
+                b'/' if next == Some(b'/') => return None,
+                b'/' if next == Some(b'*') => {
+                    self.comment = true;
+                    i += 1;
+                }
+                quote @ (b'"' | b'\'') => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != quote {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'(' => self.depth += 1,
+                b')' if self.depth == 0 => return Some(false),
+                b')' => self.depth -= 1,
+                _ if self.depth > 0 => {}
+                b'{' => return Some(true),
+                // `::` 是尾置返回类型中的限定名；单个 `:` 之后是构造函数的初始化列表。
+                b':' if next == Some(b':') => i += 1,
+                b':' => return Some(true),
+                // `->` 之后是尾置返回类型。
+                b'-' if next == Some(b'>') => i += 1,
+                b';' | b'=' | b'}' | b',' | b'?' | b'.' | b'+' | b'-' | b'/' | b'|' | b'^'
+                | b'!' | b'%' => return Some(false),
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
 /// 识别一行中的符号，返回（名字，种类，列，层级，行内写明的上级）。
 ///
 /// 列是名字的字符偏移（从 0 起）；层级是缩进列数（Tab 按 4 列计）或 Markdown 标题级别。
@@ -478,6 +690,21 @@ fn recognize(
     };
 
     match language.id {
+        "jai" => {
+            let caps = JAI_DECL.captures(content)?;
+            let kind = if caps.name("ty").is_some() {
+                SymbolKind::Type
+            } else if caps.name("proc").is_some() {
+                SymbolKind::Function
+            } else if caps.name("module").is_some() {
+                SymbolKind::Module
+            } else if indent == 0 {
+                SymbolKind::Variable
+            } else {
+                return None;
+            };
+            return found(&caps, kind);
+        }
         "markdown" => {
             let caps = HEADING.captures(content)?;
             let level = caps["hashes"].len();

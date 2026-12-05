@@ -6,9 +6,11 @@ use super::*;
 use winc_backend::fs::{Metadata, SaveError, SaveOptions, Stamp};
 use winc_i18n::t;
 
+use super::progress::{Counted, ReadProgress};
+
 mod append;
 mod save_job;
-pub use save_job::{SaveJob, Saved};
+pub use save_job::{HandedSave, SaveJob, Saved};
 
 /// [`Document::check_disk`] 的结果。
 #[derive(Debug)]
@@ -27,6 +29,8 @@ pub struct Reread {
     path: PathBuf,
     allow_binary: bool,
     encoding: Encoding,
+    /// 用户选的编码（见 `Document::chosen`）：有时按它解码。
+    chosen: Option<Encoding>,
     revision: u64,
     append: Option<append::Append>,
 }
@@ -40,12 +44,13 @@ impl Reread {
             path,
             allow_binary,
             encoding,
+            chosen,
             revision,
             append,
         } = self;
         let outcome = match append.and_then(|a| a.read(&path)) {
             Some(appended) => Outcome::Appended(appended),
-            None => Outcome::Loaded(load_with(&path, allow_binary, encoding)),
+            None => Outcome::Loaded(load_chosen(&path, chosen, allow_binary, encoding, None)),
         };
         DiskRead {
             path,
@@ -103,6 +108,8 @@ pub struct DiskTake {
     path: PathBuf,
     /// 发起时文档的编码：非 UTF-8 的文件按该编码重新解码。
     encoding: Encoding,
+    /// 用户选的编码（见 `Document::chosen`）：有时按它解码。
+    chosen: Option<Encoding>,
     /// 发起时文档的内容；可以逐行比较、按一次编辑换上新内容时为 `Some`。
     current: Option<Rope>,
     revision: u64,
@@ -111,7 +118,8 @@ pub struct DiskTake {
 impl DiskTake {
     /// 读取文件，可以逐行比较时算出改动（耗时与文件大小成正比，在后台线程上调用）。
     pub fn read(self) -> DiskTaken {
-        let loaded = load_with(&self.path, self.encoding == Encoding::Binary, self.encoding);
+        let binary = self.encoding == Encoding::Binary;
+        let loaded = load_chosen(&self.path, self.chosen, binary, self.encoding, None);
         let changes = match (&loaded, &self.current) {
             (Ok(fresh), Some(current))
                 if !matches!(fresh.encoding, Encoding::Lossy | Encoding::Binary) =>
@@ -154,6 +162,35 @@ pub struct Opened {
     content: OpenedContent,
 }
 
+impl Opened {
+    /// 返回后台读好的普通可编辑文本，供应用在打开标签前校验批量编辑。
+    pub fn editable_rope(&self) -> Option<&Rope> {
+        let OpenedContent::Text(Ok(loaded)) = &self.content else {
+            return None;
+        };
+        if matches!(loaded.encoding, Encoding::Lossy | Encoding::Binary) {
+            return None;
+        }
+        loaded.text.rope()
+    }
+
+    /// 文件是否已不存在（其他读取错误不算）。
+    pub(crate) fn missing(&self) -> bool {
+        matches!(
+            &self.content,
+            OpenedContent::Text(Err(OpenError::Io(error))) if winc_backend::fs::is_absent(error)
+        )
+    }
+
+    /// 文件不存在、可以在该路径新建：路径中间的一段不是目录时建不出来，不算。
+    pub(crate) fn creatable(&self) -> bool {
+        let OpenedContent::Text(Err(OpenError::Io(error))) = &self.content else {
+            return false;
+        };
+        error.kind() == io::ErrorKind::NotFound
+    }
+}
+
 /// 打开时读到了什么。
 enum OpenedContent {
     /// 图片：只有修改时间，解码另外做。
@@ -166,6 +203,8 @@ enum OpenedContent {
     Epub(Option<Stamp>),
     /// PDF：只有修改时间，读取和渲染另外做。
     Pdf(Option<Stamp>),
+    /// 十六进制视图：打开的文件，字节按需读取。
+    Hex(Box<crate::hex::HexView>),
     /// 文本，或者打不开的原因。
     Text(Result<Loaded, OpenError>),
 }
@@ -204,7 +243,7 @@ impl Document {
             ));
         };
 
-        if let Some(reason) = self.readonly_reason() {
+        if let Some(reason) = self.unwritable_reason() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
         }
 
@@ -233,7 +272,9 @@ impl Document {
         let bom = self.encoding == Encoding::Utf8Bom;
 
         let written = match &self.text {
-            Content::Rope(rope) => write_rope(target, rope, self.encoding)?,
+            Content::Rope(rope) => {
+                write_rope(target, rope, self.encoding, self.escape_origin.as_deref())?
+            }
             Content::Large(large) => {
                 // 改动表中的片段引用原文件的字节范围；原文件被其他程序原地修改后，按这些范围
                 // 写出的内容是错误的。
@@ -254,6 +295,7 @@ impl Document {
     /// 另存为：换成新路径（语言按新文件名重新识别）并保存。
     ///
     /// 保存失败时文档仍对应原来的路径（语言、`.editorconfig` 也恢复），不会指向一个没有写成的文件。
+    /// 保存成功后不再保留打开时选用的写法（[`Document::opened_path`]）。
     ///
     /// # Errors
     ///
@@ -262,14 +304,22 @@ impl Document {
         let before = (
             self.path.clone(),
             self.highlighter.clone(),
+            self.language_chosen,
             self.editorconfig.clone(),
         );
         self.set_path(path);
         let result = self.save();
         if result.is_err() {
-            (self.path, self.highlighter, self.editorconfig) = before;
+            (
+                self.path,
+                self.highlighter,
+                self.language_chosen,
+                self.editorconfig,
+            ) = before;
             self.revision += 1;
             self.columns = None;
+        } else {
+            self.opened_path = None;
         }
         result
     }
@@ -353,15 +403,7 @@ impl Document {
             .path
             .as_deref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("editor-file-no-path")))?;
-        let too_large = || io::Error::other(t!("editor-large-cannot-compare")).into();
-        // 大文件读入时要先把整个文件扫一遍建索引，无法逐行比较，因此先按大小排除。
-        if winc_backend::fs::metadata(path)?.len > LARGE_FILE {
-            return Err(too_large());
-        }
-        match load_with(path, false, self.encoding)?.text {
-            Content::Rope(rope) => Ok(rope.to_string()),
-            Content::Large(_) => Err(too_large()),
-        }
+        saved_text(path, self.encoding)
     }
 
     /// 解决冲突：换成磁盘上的内容，放弃未保存的修改。
@@ -391,6 +433,7 @@ impl Document {
         Some(DiskTake {
             path,
             encoding: self.encoding,
+            chosen: self.chosen,
             current,
             revision: self.revision,
         })
@@ -425,13 +468,14 @@ impl Document {
                 anchor: mapped[0],
                 head: mapped[1],
             };
-            // 预览中的 SVG 暂时只读，`apply` 会忽略修改：换内容时临时放开。
+            // 预览中的 SVG 暂时只读，`apply` 会忽略修改：替换内容时临时解除。
             let readonly = std::mem::replace(&mut self.readonly, false);
-            self.apply(Transaction::new(changes, before, after, EditKind::Other));
+            self.apply_unlocked(Transaction::new(changes, before, after, EditKind::Other));
             self.readonly = readonly;
             self.selection = after.clamped(self.text.end_pos());
         }
         self.encoding = loaded.encoding;
+        self.escape_origin = loaded.origin;
         self.line_ending = loaded.line_ending;
         self.disk_mtime = loaded.mtime;
         self.disk_len = loaded.len;
@@ -482,6 +526,16 @@ impl Document {
             return DiskSync::Done(DiskChange::Unchanged);
         };
 
+        // 十六进制视图被其他程序修改：读过的字节作废，下次读取时重新打开文件。
+        if let Some(view) = &mut self.hex {
+            let Some(metadata) = metadata.filter(|m| view.outdated(m)) else {
+                return DiskSync::Done(DiskChange::Unchanged);
+            };
+            view.refresh(metadata);
+            self.revision += 1;
+            return DiskSync::Done(DiskChange::Reloaded);
+        }
+
         // 图片、工作簿、docx、EPUB、PDF 被其他程序修改：重新读取。递增 `revision` 使正在进行的
         // 那次读取结果被丢弃（见 `set_picture`、`set_table`），工作簿随后按新版本重新读
         // （`table_to_load`），docx、EPUB、PDF 由界面按新版本重新转换、渲染。
@@ -531,6 +585,7 @@ impl Document {
             path,
             allow_binary: self.encoding == Encoding::Binary,
             encoding: self.encoding,
+            chosen: self.chosen,
             revision: self.revision,
             append: self.append_source(),
         })
@@ -587,16 +642,13 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// 文档没有路径、是大文件或二进制文件时返回原因（显示给用户的文字）。
+    /// 文档没有路径或是大文件时返回原因（显示给用户的文字）。二进制文件也可以按选的编码读。
     pub fn begin_reopen_with_encoding(&self, encoding: Encoding) -> Result<EncodingReread, String> {
         let Some(path) = &self.path else {
             return Err(t!("editor-file-no-path").to_owned());
         };
         if self.is_large() {
             return Err(t!("editor-large-utf8-only").to_owned());
-        }
-        if self.encoding == Encoding::Binary {
-            return Err(t!("editor-file-is-binary").to_owned());
         }
         Ok(EncodingReread {
             path: path.clone(),
@@ -618,6 +670,7 @@ impl Document {
         }
         let loaded = read.loaded.map_err(|e| e.to_string())?;
         self.replace_content(loaded);
+        self.chosen = Some(read.encoding);
         Ok(true)
     }
 
@@ -628,7 +681,21 @@ impl Document {
         if !self.can_save_with(encoding) {
             return false;
         }
+        // 菜单中的 Unicode 转义只有一项：已按转义保存的沿用原来的写法，ISO-8859-1 的文件仍按它存。
+        let encoding = match (encoding, self.encoding) {
+            (Encoding::UnicodeEscapes { .. }, current @ Encoding::UnicodeEscapes { .. }) => current,
+            (Encoding::UnicodeEscapes { lowercase, .. }, Encoding::Legacy(codec))
+                if codec == encoding_rs::WINDOWS_1252 =>
+            {
+                Encoding::UnicodeEscapes {
+                    lowercase,
+                    latin1: true,
+                }
+            }
+            _ => encoding,
+        };
         self.encoding = encoding;
+        self.chosen = self.chosen.map(|_| encoding);
         true
     }
 
@@ -650,8 +717,9 @@ impl Document {
 
     /// 创建尚未读取的文档：只记录路径，文本为空，文档只读，不检查磁盘。
     ///
-    /// 恢复现场时当前标签以外的文档先按本方法占位，切换到该标签时再读取（[`crate::Editor::load`]），
-    /// 几十个标签的启动不必逐个读文件。占位的文档不会被保存、不随磁盘同步，也不备份。
+    /// 恢复现场时当前标签以外的文档先按本方法占位，切换到该标签时再读取
+    /// （[`crate::Editor::load`]），几十个标签的启动不必逐个读文件。占位的文档不会被保存、不随
+    /// 磁盘同步，也不备份。
     pub fn pending(id: DocumentId, path: PathBuf) -> Self {
         let mut document = Document::empty(id);
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -675,6 +743,67 @@ impl Document {
         let mut document = Self::pending(id, path);
         document.pending_as_text = true;
         document
+    }
+
+    /// 创建尚未读取的文档（见 [`Document::pending`]），读取时打开成十六进制视图。
+    pub(crate) fn pending_hex(id: DocumentId, path: PathBuf) -> Self {
+        let mut document = Self::pending(id, path);
+        document.pending_hex = true;
+        document
+    }
+
+    /// 尚未读取的文档读取时是否打开成十六进制视图（见 [`Document::pending_hex`]）。
+    pub(crate) fn reads_as_hex(&self) -> bool {
+        self.pending_hex
+    }
+
+    /// 尚未读取的文档读取时文件不存在则成为新文件（见 [`Document::new_file`]）。
+    pub(crate) fn read_as_new(&mut self) {
+        self.pending_new = true;
+    }
+
+    /// 尚未读取的文档读取时文件不存在是否成为新文件（见 [`Document::read_as_new`]）。
+    pub(crate) fn reads_as_new(&self) -> bool {
+        self.pending_new
+    }
+
+    /// 用后台读到文件不存在的 `opened` 建一个对应 `path` 的空文档：新文件，保存时才写入磁盘。
+    ///
+    /// 语言按文件名识别，`.editorconfig` 取自 `opened`，自身不访问磁盘。
+    pub(crate) fn new_file(id: DocumentId, path: PathBuf, opened: Opened) -> Self {
+        let mut document = Document::empty(id);
+        document.set_path_with(path, opened.config);
+        if let Some(eol) = document.editorconfig.end_of_line {
+            document.line_ending = eol;
+        }
+        document
+    }
+
+    /// 是否是还没写入过磁盘的新文件：有路径、显示的是文本，但从未读写过磁盘上的文件。
+    pub fn is_new_file(&self) -> bool {
+        self.path.is_some() && self.disk_mtime.is_none() && self.holds_file_text()
+    }
+
+    /// 文本是否就是文件的内容：已经读取，不是十六进制视图，也不是打不开的文件的占位标签。
+    pub fn holds_file_text(&self) -> bool {
+        !self.pending && self.hex.is_none() && self.unsupported.is_none()
+    }
+
+    /// 用户通过「通过编码重新打开」选的编码（见 `Document::chosen`），没有选时为 `None`：
+    /// 尚未读取的文档读取时，以及之后从磁盘重新读取时，按该编码解码。
+    pub fn chosen_encoding(&self) -> Option<Encoding> {
+        self.chosen
+    }
+
+    /// 恢复现场时记下用户选过的编码 `encoding`，自身不读取：尚未读取的文档读取时按该编码解码，
+    /// 已有内容的文档（取自备份）之后从磁盘重新读取时按该编码解码。
+    pub fn restore_chosen_encoding(&mut self, encoding: Encoding) {
+        self.chosen = Some(encoding);
+    }
+
+    /// 读好以后按 `encoding` 解码时记下它，之后从磁盘重新读取仍按它解码。
+    pub(crate) fn keep_chosen(&mut self, encoding: Option<Encoding>) {
+        self.chosen = encoding.or(self.chosen);
     }
 
     /// 尚未读取的文档在读取时是否把二进制内容也按文本读入（见 [`Document::pending_as_text`]）。
@@ -711,12 +840,26 @@ impl Document {
     /// 调用）：图片、xlsx 工作簿、docx 和 PDF 只读修改时间（解码、读取另由界面交给后台），其余按
     /// 文本读；同时读适用的 `.editorconfig`。
     pub fn read_any(path: &Path) -> Opened {
-        Self::read(path, false)
+        Self::read(path, false, None, None)
+    }
+
+    /// 打开文件 `path` 的十六进制视图（会访问磁盘，在后台线程上调用）。
+    pub(crate) fn read_hex(path: &Path) -> Opened {
+        Opened {
+            config: FileConfig::default(),
+            content: OpenedContent::Hex(Box::new(crate::hex::HexView::open(path))),
+        }
     }
 
     /// 与 [`Document::read_any`] 相同；`as_text` 为 `true` 时图片和二进制文件也按文本读入
-    /// （「以文本方式打开」）。
-    pub(crate) fn read(path: &Path, as_text: bool) -> Opened {
+    /// （「以文本方式打开」），`encoding` 是用户选的编码时按 [`load_chosen`] 读，读过的字节计入
+    /// `progress`。
+    pub(crate) fn read(
+        path: &Path,
+        as_text: bool,
+        encoding: Option<Encoding>,
+        progress: Option<&ReadProgress>,
+    ) -> Opened {
         let mtime = || {
             winc_backend::fs::metadata(path)
                 .ok()
@@ -735,7 +878,8 @@ impl Document {
             {
                 OpenedContent::Pdf(mtime())
             } else {
-                OpenedContent::Text(load(path, as_text))
+                let loaded = load_chosen(path, encoding, as_text, Encoding::Utf8, progress);
+                OpenedContent::Text(loaded)
             }
         };
         // 远端的文件：内容和 `.editorconfig` 各要一次往返，互不依赖，同时进行。
@@ -778,6 +922,10 @@ impl Document {
                 document.unsupported = Some(Unsupported::Pdf);
                 document.disk_mtime = mtime;
             }
+            OpenedContent::Hex(view) => {
+                document.readonly = true;
+                document.hex = Some(view);
+            }
             OpenedContent::Text(Ok(loaded)) => document.set_content(loaded),
             OpenedContent::Text(Err(e)) => {
                 document.readonly = true;
@@ -791,15 +939,20 @@ impl Document {
     pub(super) fn set_content(&mut self, loaded: Loaded) {
         let overlong = matches!(&loaded.text, Content::Large(large) if large.has_overlong_lines());
         self.readonly = matches!(loaded.encoding, Encoding::Lossy | Encoding::Binary) || overlong;
-        // 正在预览时仍保持只读；切回源代码时恢复为新读取内容对应的 `readonly`。
+        // 正在预览时与进入预览时一样（见 `Document::set_preview_mode`）：Markdown 的预览可以直接
+        // 编辑，不改只读状态，其余预览仍保持只读。种类只按语言判断，不受换入前后的文本是否为
+        // 大文件影响。切回源代码时恢复为新读取内容对应的 `readonly`。
         if self.previewing() {
             self.readonly_before_preview = self.readonly;
-            self.readonly = true;
+            let kind = PreviewKind::of(self.highlighter.language());
+            self.readonly |= kind != Some(PreviewKind::Markdown);
         }
         self.text = loaded.text;
+        self.reset_lsp_text();
         self.whole.forget();
         self.clear_folds();
         self.encoding = loaded.encoding;
+        self.escape_origin = loaded.origin;
         self.line_ending = loaded.line_ending;
         self.disk_mtime = loaded.mtime;
         self.disk_len = loaded.len;
@@ -833,46 +986,287 @@ fn load_as(path: &Path, encoding: Encoding) -> Result<Loaded, OpenError> {
             "editor-large-utf8-only"
         ))));
     }
-    let (text, damaged) = charset::decode_as(&bytes, encoding);
+    // 按 Unicode 转义读：先按文件的编码解码，再把转义换成字符并记录各行原来的写法。依据
+    // `java.util.PropertyResourceBundle`，不是合法的 UTF-8 时按 ISO-8859-1 读。
+    let escapes = matches!(encoding, Encoding::UnicodeEscapes { .. });
+    let base = match encoding {
+        Encoding::UnicodeEscapes { latin1, .. }
+            if latin1 || std::str::from_utf8(&bytes).is_err() =>
+        {
+            Encoding::Legacy(encoding_rs::WINDOWS_1252)
+        }
+        Encoding::UnicodeEscapes { .. } => Encoding::Utf8,
+        other => other,
+    };
+    let (text, damaged) = charset::decode_as(&bytes, base);
     let rope = Rope::from_str(&text);
-    Ok(Loaded {
+    let loaded = Loaded {
         line_ending: LineEnding::detect(&rope),
         text: Content::Rope(rope),
-        encoding: if damaged { Encoding::Lossy } else { encoding },
+        encoding: if damaged { Encoding::Lossy } else { base },
         mtime,
         len: bytes.len() as u64,
+        origin: None,
+    };
+    Ok(if escapes && !damaged {
+        unicode_escapes(loaded, path, encoding)
+    } else {
+        loaded
     })
+}
+
+/// 按用户选的编码 `chosen` 读文件：选的是 UTF-8 时仍然读（大文件也能读），不再判断是否二进制，
+/// 也不改按 Unicode 转义显示；选的是其他编码时按该编码解码；没有选时同 [`load_auto`]。已读的字节
+/// 计入 `progress`。
+fn load_chosen(
+    path: &Path,
+    chosen: Option<Encoding>,
+    allow_binary: bool,
+    encoding: Encoding,
+    progress: Option<&ReadProgress>,
+) -> Result<Loaded, OpenError> {
+    match chosen {
+        Some(Encoding::Utf8) => load_with(path, true, Encoding::Utf8, progress),
+        Some(chosen) => load_as(path, chosen),
+        None => load_auto(path, allow_binary, encoding, progress),
+    }
 }
 
 /// 读入文件；开头 `BINARY_SNIFF` 字节内含 NUL 时视为二进制文件，`allow_binary` 为 `true` 时
 /// 仍然读入，编码记为 `Binary`。
 pub(super) fn load(path: &Path, allow_binary: bool) -> Result<Loaded, OpenError> {
-    load_with(path, allow_binary, Encoding::Utf8)
+    load_auto(path, allow_binary, Encoding::Utf8, None)
 }
 
+/// 读出磁盘上文件 `path` 的内容（按编码 `encoding` 解码，换行统一为 `\n`），用于和编辑器中的
+/// 内容比较。耗时与文件大小成正比，应在后台线程调用。
+///
+/// # Errors
+///
+/// 读取失败、文件变成二进制、超过大小上限，或是按需读取的大文件时返回 [`OpenError`]。
+pub fn saved_text(path: &Path, encoding: Encoding) -> Result<String, OpenError> {
+    let too_large = || io::Error::other(t!("editor-large-cannot-compare")).into();
+    // 大文件读入时要先把整个文件扫一遍建索引，无法逐行比较，因此先按大小排除。
+    if winc_backend::fs::metadata(path)?.len > LARGE_FILE {
+        return Err(too_large());
+    }
+    match load_auto(path, false, encoding, None)?.text {
+        Content::Rope(rope) => Ok(rope.to_string()),
+        Content::Large(_) => Err(too_large()),
+    }
+}
+
+/// 与 [`load_with`] 相同，读好后再按 [`unicode_escapes`] 判断是否改按 Unicode 转义显示。
+fn load_auto(
+    path: &Path,
+    allow_binary: bool,
+    prefer: Encoding,
+    progress: Option<&ReadProgress>,
+) -> Result<Loaded, OpenError> {
+    // 按 ISO-8859-1 存放的转义文件重读时直接按它解码，不再识别编码。
+    let base = match prefer {
+        Encoding::UnicodeEscapes { latin1: true, .. } => {
+            Encoding::Legacy(encoding_rs::WINDOWS_1252)
+        }
+        other => other,
+    };
+    load_with(path, allow_binary, base, progress)
+        .map(|loaded| unicode_escapes(loaded, path, prefer))
+}
+
+/// `.properties` 文件中有 `\uXXXX` 转义时，改按 [`Encoding::UnicodeEscapes`] 读入：编辑区中显示
+/// 字符，保存时写回转义，见 [`charset::unicode_escapes_view`]。
+///
+/// 文档已按 Unicode 转义显示（`prefer`）时，重读后没有转义也转换。
+fn unicode_escapes(loaded: Loaded, path: &Path, prefer: Encoding) -> Loaded {
+    let forced = matches!(prefer, Encoding::UnicodeEscapes { .. }).then_some(prefer);
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    let properties = name.is_some_and(|n| winc_syntax::detect(&n).id == "properties");
+    let Content::Rope(rope) = &loaded.text else {
+        return loaded;
+    };
+    if !properties && forced.is_none() {
+        return loaded;
+    }
+    match charset::unicode_escapes_view(&rope.to_string(), loaded.encoding, forced) {
+        Some((shown, encoding, origin)) => Loaded {
+            text: Content::Rope(Rope::from_str(&shown)),
+            encoding,
+            origin: Some(std::sync::Arc::new(origin)),
+            ..loaded
+        },
+        None => loaded,
+    }
+}
+
+impl Document {
+    /// 换了语言以后按新的语言决定是否按 Unicode 转义显示：换成 Properties 时转换（见
+    /// [`charset::unicode_escapes_view`]），换成其他语言时恢复原文的转义。
+    ///
+    /// 有未保存的修改，或用户选过编码时不变，下次打开时再按语言决定。
+    pub(super) fn follow_unicode_escapes(&mut self) {
+        if self.is_dirty() || self.chosen.is_some() || self.path.is_none() {
+            return;
+        }
+        let Content::Rope(rope) = &self.text else {
+            return;
+        };
+        let properties = self.highlighter.language().id == "properties";
+        let converted = match self.encoding {
+            Encoding::UnicodeEscapes { .. } if !properties => {
+                let origin = self.escape_origin.as_deref();
+                let Ok(bytes) = charset::encode_with(&rope.to_string(), self.encoding, origin)
+                else {
+                    return;
+                };
+                let decoded = charset::decode(&bytes);
+                (decoded.text.into_owned(), decoded.encoding, None)
+            }
+            Encoding::UnicodeEscapes { .. } => return,
+            encoding if properties => {
+                match charset::unicode_escapes_view(&rope.to_string(), encoding, None) {
+                    Some((shown, encoding, origin)) => {
+                        (shown, encoding, Some(std::sync::Arc::new(origin)))
+                    }
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        self.replace_content(Loaded {
+            text: Content::Rope(Rope::from_str(&converted.0)),
+            encoding: converted.1,
+            line_ending: self.line_ending,
+            mtime: self.disk_mtime,
+            len: self.disk_len,
+            origin: converted.2,
+        });
+    }
+}
+
+/// 打开远端的大文件：先复制到本机（[`copy_remote`]），再在副本上按需读取（见
+/// [`LargeText::open_mirror`]）。耗时与文件大小成正比，应在后台线程调用。
+fn open_remote_large(
+    opened: winc_backend::fs::Opened,
+    progress: Option<&ReadProgress>,
+) -> io::Result<LargeText> {
+    let modified = opened.metadata.modified;
+    let (remote, copy) = copy_remote(opened, progress)?;
+    LargeText::open_mirror(remote, copy, modified)
+}
+
+/// 把打开的远端文件 `opened` 复制到本机缓存目录中关闭即删除的临时文件，返回远端文件的句柄和
+/// 该临时文件：界面线程不能等待远端的应答（`winc_backend::remote::forbid_blocking`），按需读取的
+/// 内容要在本机。
+///
+/// 只复制打开时的大小，副本与 `opened.metadata` 对应。打开时已取回的开头部分直接写入，其余按
+/// [`MAX_READ`](winc_backend::fs::MAX_READ) 分块、同时发出 [`IN_FLIGHT`] 个请求：顺序读取时
+/// 每块都要等一次往返，速度受网络延迟而不是带宽限制。复制的字节计入 `progress`，`progress`
+/// 取消时停止。耗时与文件大小成正比，应在后台线程调用。
+///
+/// # Errors
+///
+/// 无法确定缓存目录、读取远端文件、写入副本失败（例如磁盘已满）或复制期间文件变短时返回原因。
+fn copy_remote(
+    mut opened: winc_backend::fs::Opened,
+    progress: Option<&ReadProgress>,
+) -> io::Result<(winc_backend::fs::Handle, std::fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let block = u64::from(winc_backend::fs::MAX_READ);
+    let dir = winc_config::files::cache_dir()
+        .ok_or_else(|| io::Error::other(t!("editor-remote-copy-no-cache")))?;
+    let copy = winc_backend::local::scratch_file(&dir.join("remote"))?;
+    let size = opened.metadata.len;
+    // 第一次读取给出打开时已取回的开头部分，不发请求。
+    let mut buf = vec![0; size.min(block) as usize];
+    let head = opened.reader()?.read(&mut buf)?;
+    winc_backend::local::write_at(&copy, 0, &buf[..head])?;
+    if let Some(progress) = progress {
+        progress.add(head as u64);
+    }
+    let remote = opened.into_handle();
+    let next = AtomicU64::new(head as u64);
+    let fetch = || -> io::Result<()> {
+        let mut buf = vec![0; block as usize];
+        let mut chunk = || -> io::Result<()> {
+            loop {
+                let at = next.fetch_add(block, Ordering::Relaxed);
+                if at >= size {
+                    return Ok(());
+                }
+                if progress.is_some_and(ReadProgress::is_cancelled) {
+                    return Err(super::progress::cancelled());
+                }
+                let want = (size - at).min(block) as usize;
+                if remote.read_full(at, &mut buf[..want])? < want {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                winc_backend::local::write_at(&copy, at, &buf[..want])?;
+                if let Some(progress) = progress {
+                    progress.add(want as u64);
+                }
+            }
+        };
+        // 失败时让其余的线程不再领取新的块。
+        chunk().inspect_err(|_| next.store(size, Ordering::Relaxed))
+    };
+    std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..IN_FLIGHT).map(|_| scope.spawn(fetch)).collect();
+        let mine = fetch();
+        (helpers.into_iter())
+            .map(|helper| {
+                helper
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
+            })
+            .fold(mine, Result::and)
+    })?;
+    Ok((remote, copy))
+}
+
+/// 复制远端文件时同时在途的读取请求数（个）。
+///
+/// 取值由两方面约束：每个请求至多 `MAX_READ`（1 MiB），4 个在途时每次往返取回 4 MiB，往返
+/// 100 ms 的连接上约 40 MB/s；在途的应答在连接上排队，过多时同一连接上的其他请求（列目录、
+/// 保存）等待变长。
+const IN_FLIGHT: usize = 4;
+
 /// 与 [`load`] 相同，但非 UTF-8 的文件优先按 `prefer`（用户通过「通过编码重新打开」选择的编码）
-/// 解码。
+/// 解码；已读的字节计入 `progress`。
 ///
 /// 按文档当前的编码重新读取时传入它，避免自动猜测的编码一旦错误，每次重读都得到乱码。
-fn load_with(path: &Path, allow_binary: bool, prefer: Encoding) -> Result<Loaded, OpenError> {
+fn load_with(
+    path: &Path,
+    allow_binary: bool,
+    prefer: Encoding,
+    progress: Option<&ReadProgress>,
+) -> Result<Loaded, OpenError> {
     let mut opened = winc_backend::fs::open(path, BINARY_SNIFF)?;
     let size = opened.metadata.len;
     let mtime = opened.metadata.modified;
+    if let Some(progress) = progress {
+        progress.begin(size);
+    }
 
     if size > OPEN_LIMIT {
         return Err(OpenError::TooLarge(size));
     }
     let head = std::mem::take(&mut opened.head);
 
-    // 大文件只支持按需读取 UTF-8；带 UTF-16 BOM 的大文件无法读取，按二进制文件处理。
-    let binary = looks_binary(&head) || (size > LARGE_FILE && utf16_bom(&head));
+    // 大文件只支持按需读取 UTF-8；UTF-16 的大文件无法读取，按二进制文件处理。
+    let large = size > LARGE_FILE;
+    let binary = looks_binary(&head) || (large && utf16_text(&head));
 
     if binary && !allow_binary {
         return Err(OpenError::Binary(size));
     }
 
-    if size > LARGE_FILE {
-        let large = LargeText::open(opened.into_handle())?;
+    if large {
+        let large = match winc_backend::is_remote(path) {
+            true => open_remote_large(opened, progress)?,
+            false => LargeText::open_counting(opened.into_handle(), progress)?,
+        };
         let encoding = match (large.is_utf8(), large.has_bom()) {
             _ if binary => Encoding::Binary,
             (false, _) => Encoding::Lossy,
@@ -890,12 +1284,23 @@ fn load_with(path: &Path, allow_binary: bool, prefer: Encoding) -> Result<Loaded
             line_ending,
             mtime,
             len: size,
+            origin: None,
         });
     }
 
     // 合法的 UTF-8 边读边建 rope，内存中不会同时存在整个文件的另一份副本；BOM 的处理与
     // `decode` 相同。只有非 UTF-8（GBK、UTF-16 等）才把整个文件读入内存，交给 `decode` 识别编码。
-    let read = Rope::from_reader(BufReader::with_capacity(64 << 10, opened.reader()?));
+    // 不带 BOM 的 UTF-16 也可能是合法的 UTF-8（夹着 NUL）：直接整个读入识别编码。
+    let read = match utf16_unmarked(&head) {
+        Some(_) => Err(io::ErrorKind::InvalidData.into()),
+        None => {
+            let inner = opened.reader()?;
+            Rope::from_reader(BufReader::with_capacity(
+                64 << 10,
+                Counted { inner, progress },
+            ))
+        }
+    };
     let (rope, encoding) = match read {
         Ok(mut rope) => {
             let bom = head.starts_with(&UTF8_BOM);
@@ -941,6 +1346,7 @@ fn load_with(path: &Path, allow_binary: bool, prefer: Encoding) -> Result<Loaded
         line_ending,
         mtime,
         len: size,
+        origin: None,
     })
 }
 
@@ -983,15 +1389,22 @@ pub(super) fn write_atomic(
 ///
 /// 非 UTF-8 编码（GBK、UTF-16 等）按原编码写回；遇到该编码无法表示的字符时不写入，并在错误
 /// 信息中指出该字符。
-fn write_rope(target: &Path, rope: &Rope, encoding: Encoding) -> io::Result<Metadata> {
+///
+/// 按 Unicode 转义保存时未修改的行按 `origin` 中原来的写法写回。
+fn write_rope(
+    target: &Path,
+    rope: &Rope,
+    encoding: Encoding,
+    origin: Option<&charset::EscapeOrigin>,
+) -> io::Result<Metadata> {
     if matches!(encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
         return write_atomic(target, encoding == Encoding::Utf8Bom, true, |out| {
             rope.chunks()
                 .try_for_each(|chunk| out.write_all(chunk.as_bytes()))
         });
     }
-    let bytes = charset::encode(&rope.to_string(), encoding).map_err(|c| {
-        let (char, encoding) = (c.to_string(), encoding.label());
+    let bytes = charset::encode_with(&rope.to_string(), encoding, origin).map_err(|c| {
+        let (char, encoding) = (c.to_string(), charset::label(encoding));
         let message = t!(
             "editor-encoding-unencodable",
             char = char,

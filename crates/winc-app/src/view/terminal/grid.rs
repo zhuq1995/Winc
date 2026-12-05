@@ -291,10 +291,10 @@ pub(super) fn draw_line(
 fn sequence_prefix(text: &str) -> Option<&str> {
     let mut chars = text.chars();
     let (first, next) = (chars.next()?, chars.next()?);
-    if !winc_render::continues_sequence(first, next) {
+    if !winc_emoji::may_join(first, next) {
         return None;
     }
-    let len = winc_render::sequence_len(text.chars());
+    let len = winc_emoji::sequence_len(text.chars());
     let end = text
         .char_indices()
         .nth(len)
@@ -466,6 +466,7 @@ pub(super) fn draw_cursor(
     focused: bool,
     clip: Rect,
 ) {
+    use winc_config::CursorStyle;
     use winc_pty::protocol::CursorShape;
 
     let (caret, ink) = if colors.reverse {
@@ -481,11 +482,26 @@ pub(super) fn draw_cursor(
         edge(Rect::new(at.right() - 1.0, at.y, 1.0, at.h));
         return;
     }
-    // 程序要求不闪烁时（DECSCUSR 2、4、6）一直显示。
-    if !app.blink.visible && tab.cursor.blink {
+    // 形状和闪烁各取程序的指定（DECSCUSR），未指定时取终端设置（`terminal.cursorStyle`、
+    // `terminal.cursorBlinking`），都没有时为方块、闪烁。程序要求不闪烁时（DECSCUSR 2、4、6）
+    // 一直显示。
+    let style = app
+        .config
+        .terminal_cursor_style
+        .unwrap_or(CursorStyle::Block);
+    let shape = tab.cursor.shape.unwrap_or(match style {
+        CursorStyle::Line => CursorShape::Bar,
+        CursorStyle::Block => CursorShape::Block,
+        CursorStyle::Underline => CursorShape::Underline,
+    });
+    let blink = tab
+        .cursor
+        .blink
+        .unwrap_or_else(|| app.config.terminal_cursor_blinking.unwrap_or(true));
+    if !app.blink.visible && blink {
         return;
     }
-    match tab.cursor.shape {
+    match shape {
         CursorShape::Bar => frame.rect_clipped(Rect::new(at.x, at.y, 2.0, at.h), caret, 0.0, clip),
         CursorShape::Underline => frame.rect_clipped(
             Rect::new(at.x, at.bottom() - 2.0, at.w, 2.0),

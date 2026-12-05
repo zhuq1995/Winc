@@ -313,12 +313,17 @@ impl App {
         self.remember_session();
     }
 
-    /// 记录当前目录的现场。
+    /// 记录当前目录的现场，以及各文件此刻的阅读位置（见 `State::places`）；没有打开目录时只记
+    /// 后者。
     ///
-    /// 内容包括：有路径且仍在磁盘上的标签、有备份的未保存内容、书签、折叠的块、大纲里收起的
-    /// 符号、各 PDF 文件的阅读位置，以及当前标签。
+    /// 现场的内容包括：有路径且仍在磁盘上的标签、有备份的未保存内容、书签、折叠的块、大纲里
+    /// 收起的符号，以及当前标签；现场的其他各项沿用状态文件中的记录。
     pub(in crate::app) fn remember_session(&mut self) {
+        let places = self.view_places_now();
         let Some(folder) = self.editor.root().map(Path::to_path_buf) else {
+            if !places.is_empty() {
+                self.update_state(|state| record_places(state, &places));
+            }
             return;
         };
 
@@ -345,9 +350,9 @@ impl App {
             .collect();
         let outline = self.outline_session(&folder);
         let folds = self.editor.all_folds().into_iter().collect();
-        let pdf_places = self.pdf_session(&folder);
-        let book_places = self.book_session(&folder);
+        let earlier = self.state.session_for(&folder).cloned().unwrap_or_default();
         self.update_state(|state| {
+            record_places(state, &places);
             state.set_session(Session {
                 folder,
                 tabs,
@@ -355,13 +360,21 @@ impl App {
                 bookmarks,
                 outline,
                 folds,
-                pdf_places,
-                book_places,
                 terminal,
                 run,
                 sidebar_hidden,
+                ..earlier
             });
         });
+    }
+
+    /// 返回本次运行中看过的各 PDF 和 EPUB 此刻的阅读位置；与已经记下的相同的不列出。
+    fn view_places_now(&self) -> Vec<(PathBuf, Option<(usize, f32)>)> {
+        self.pdf_places_now()
+            .into_iter()
+            .chain(self.book_places_now())
+            .filter(|(path, view)| self.state.place_of(path).unwrap_or_default().view != *view)
+            .collect()
     }
 
     /// 最近列表中的目录已不存在（删除、移动，或者外接磁盘未挂载）：从列表中移除并提示。
@@ -382,7 +395,7 @@ impl App {
             change(&mut self.state);
             return;
         };
-        let (state, result) = State::update(&path, change);
+        let (state, result) = State::update(&path, &self.state, change);
         self.state = state;
         if let Err(e) = result {
             eprintln!("winc: 无法记下最近打开的目录：{e}");
@@ -484,5 +497,13 @@ impl App {
 
         self.set_hover(Hover::None);
         self.request_redraw();
+    }
+}
+
+/// 把各文件此刻的阅读位置 `places` 记入 `state`，最近用到的排在前面；`None` 表示在文档的开头，
+/// 去掉原有的记录。
+fn record_places(state: &mut State, places: &[(PathBuf, Option<(usize, f32)>)]) {
+    for (path, view) in places {
+        state.set_place(path, |place| place.view = *view);
     }
 }

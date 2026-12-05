@@ -1,5 +1,9 @@
 //! `rebase` 的测试：待办列表的生成、输出解析，以及在真实仓库中重排、丢弃、压缩、改写和暂停。
 
+use super::super::tests::fixtures::{
+    Template, copy_template, fixture_command, init_repo, remove_repo, set_identity,
+};
+use super::super::tests::real_git;
 use super::*;
 
 fn step(oid: &str, action: RebaseAction, message: Option<&str>) -> RebaseStep {
@@ -46,31 +50,29 @@ fn log_output_is_split_into_commits_and_merges_are_noticed() {
 }
 
 /// 在临时目录建立仓库，依次提交 `names`：每个提交新增一个同名文件。
-fn repository(name: &str, names: &[&str]) -> Option<(Git, PathBuf)> {
-    let shell = Shell::with_vars(std::env::vars_os().collect());
-    let git = Git::find(&shell).ok()?;
-    let dir = crate::test_util::scratch(name);
-    let root = winc_config::files::canonicalize(&dir).unwrap();
-    run(&root, &["init", "-q", "-b", "main"]);
-    run(&root, &["config", "--local", "core.autocrlf", "false"]);
-    run(&root, &["config", "user.name", "t"]);
-    run(&root, &["config", "user.email", "t@t"]);
-    run(&root, &["config", "commit.gpgsign", "false"]);
-    for name in names {
-        std::fs::write(root.join(name), name).unwrap();
-        run(&root, &["add", "--all"]);
-        run(&root, &["commit", "-q", "-m", name]);
-    }
+fn repository(name: &str, names: &[&'static str]) -> Option<(Git, PathBuf)> {
+    let git = real_git()?;
+    let root = crate::test_util::scratch(name);
+    copy_commits(&root, names);
     Some((git, root))
 }
 
+fn copy_commits(root: &Path, names: &[&'static str]) {
+    let Some((name, before)) = names.split_last() else {
+        init_repo(root);
+        set_identity(root, "t", "t@t");
+        return;
+    };
+    copy_template(root, Template::Rebase(names.to_vec()), |dir| {
+        copy_commits(dir, before);
+        std::fs::write(dir.join(name), name).unwrap();
+        run(dir, &["add", "--all"]);
+        run(dir, &["commit", "-q", "-m", name]);
+    });
+}
+
 fn run(root: &Path, args: &[&str]) -> String {
-    let output = crate::test_util::quiet(Command::new("git"))
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .unwrap();
+    let output = fixture_command(root).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
@@ -103,7 +105,7 @@ fn a_plan_covers_the_commit_and_everything_after_it() {
     let plan = git.rebase_plan(&root, &oid_of(&root, "a")).unwrap();
     assert_eq!(plan.base, None);
     assert_eq!(plan.commits.len(), 3);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = remove_repo(&root);
 }
 
 #[test]
@@ -121,7 +123,7 @@ fn a_plan_refuses_commits_off_the_branch_and_merges() {
     let first = oid_of(&root, "b");
     run(&root, &["merge", "-q", "--no-edit", "--no-ff", "side"]);
     assert!(git.rebase_plan(&root, &first).is_err());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = remove_repo(&root);
 }
 
 #[test]
@@ -152,7 +154,7 @@ fn commits_can_be_reordered_dropped_squashed_and_reworded() {
     // 待办文件不留在仓库里。
     let todo = run(&root, &["rev-parse", "--git-path", "winc-rebase-todo"]);
     assert!(!root.join(todo.trim()).exists());
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = remove_repo(&root);
 }
 
 #[test]
@@ -184,7 +186,7 @@ fn editing_pauses_and_a_conflict_is_reported() {
             .exists()
     );
     run(&root, &["rebase", "--abort"]);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = remove_repo(&root);
 }
 
 /// 从根提交开始时使用 `--root`。
@@ -200,5 +202,100 @@ fn rebasing_from_the_root_works() {
     ];
     assert!(!git.interactive_rebase(&root, None, &steps).unwrap());
     assert_eq!(subjects(&root), ["a", "b"]);
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = remove_repo(&root);
+}
+
+/// 改写 `HEAD` 的信息只改信息：暂存区里的更改不并入，合并提交也可以改。
+#[test]
+fn rewording_head_amends_only_the_message() {
+    let Some((git, root)) = repository("rebase-reword-head", &["a", "b"]) else {
+        return;
+    };
+    let head = oid_of(&root, "b");
+    let plan = git.reword_plan(&root, &head).unwrap();
+    assert_eq!(plan.commits.len(), 1);
+    assert_eq!(plan.commits[0].message, "b");
+    std::fs::write(root.join("a"), "staged").unwrap();
+    run(&root, &["add", "a"]);
+    git.reword_head(&root, &head, "b2\n\nbody").unwrap();
+    assert_eq!(subjects(&root), ["b2", "a"]);
+    let staged = run(&root, &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.trim(), "a");
+    // `HEAD` 已经变了：不改。
+    assert!(git.reword_head(&root, &head, "b3").is_err());
+
+    run(&root, &["commit", "-qm", "c"]);
+    run(&root, &["switch", "-q", "-c", "side", "HEAD~1"]);
+    std::fs::write(root.join("s"), "s").unwrap();
+    run(&root, &["add", "--all"]);
+    run(&root, &["commit", "-qm", "s"]);
+    run(&root, &["switch", "-q", "main"]);
+    run(
+        &root,
+        &["merge", "-q", "--no-edit", "--no-ff", "-m", "m", "side"],
+    );
+    let merge = oid_of(&root, "m");
+    let plan = git.reword_plan(&root, &merge).unwrap();
+    assert_eq!(plan.commits.len(), 1);
+    git.reword_head(&root, &merge, "merged").unwrap();
+    assert_eq!(subjects(&root)[0], "merged");
+    let _ = remove_repo(&root);
+}
+
+/// 早于 `HEAD` 的提交按交互式变基的范围改写。
+#[test]
+fn rewording_an_older_commit_plans_a_rebase() {
+    let Some((git, root)) = repository("rebase-reword-old", &["a", "b", "c"]) else {
+        return;
+    };
+    let plan = git.reword_plan(&root, &oid_of(&root, "b")).unwrap();
+    let names: Vec<&str> = plan.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(names, ["b", "c"]);
+    let _ = remove_repo(&root);
+}
+
+/// 读出范围以后分支又有了提交：不变基，新的提交不会因为不在待办列表里而丢失。
+#[test]
+fn a_branch_that_moved_is_not_rebased() {
+    use RebaseAction::*;
+    let Some((git, root)) = repository("rebase-moved", &["a", "b", "c"]) else {
+        return;
+    };
+    let plan = git.rebase_plan(&root, &oid_of(&root, "b")).unwrap();
+    std::fs::write(root.join("d"), "d").unwrap();
+    run(&root, &["add", "--all"]);
+    run(&root, &["commit", "-q", "-m", "d"]);
+    let steps: Vec<RebaseStep> = (plan.commits.iter())
+        .map(|c| step(&c.oid, if c.subject == "b" { Drop } else { Pick }, None))
+        .collect();
+    assert!(
+        git.interactive_rebase(&root, plan.base.as_deref(), &steps)
+            .is_err()
+    );
+    assert_eq!(subjects(&root), ["d", "c", "b", "a"]);
+    let _ = remove_repo(&root);
+}
+
+/// `fixup!` 并入目标只留目标的说明，`squash!` 把两段说明都留下；未提交的更改还在。
+#[test]
+fn autosquash_folds_fixups_and_squashes_into_their_targets() {
+    let Some((git, root)) = repository("rebase-autosquash", &["a", "b", "c"]) else {
+        return;
+    };
+    let base = oid_of(&root, "a");
+    std::fs::write(root.join("b"), "b2").unwrap();
+    run(&root, &["commit", "-qam", "fixup! b"]);
+    std::fs::write(root.join("b"), "b3").unwrap();
+    run(&root, &["commit", "-qam", "squash! b", "-m", "more"]);
+    std::fs::write(root.join("c"), "dirty").unwrap();
+    let b = oid_of(&root, "b");
+    assert!(!git.autosquash(&root, &b, Some(&base)).unwrap());
+    // 目标已被改写、不在分支上：不变基。
+    assert!(git.autosquash(&root, &b, Some(&base)).is_err());
+    assert_eq!(subjects(&root), ["c", "b", "a"]);
+    let message = run(&root, &["log", "-1", "--format=%B", "HEAD~1"]);
+    assert_eq!(message.trim_end(), "b\n\nmore");
+    assert_eq!(run(&root, &["show", "HEAD~1:b"]), "b3");
+    assert_eq!(std::fs::read_to_string(root.join("c")).unwrap(), "dirty");
+    let _ = remove_repo(&root);
 }

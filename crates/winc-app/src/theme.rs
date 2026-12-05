@@ -554,6 +554,8 @@ impl Palette {
             TokenKind::Inserted => self.syntax_string,
             TokenKind::Deleted => self.error,
             TokenKind::Warning => self.warning,
+            // 表格中分列的字符（CSV、TSV），颜色较淡。
+            TokenKind::Separator => self.text_dim,
         }
     }
 

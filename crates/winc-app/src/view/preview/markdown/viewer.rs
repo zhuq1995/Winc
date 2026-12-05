@@ -176,6 +176,10 @@ fn lay_diagram(
         cell: None,
         preedit: false,
         line_numbers: false,
+        tall: f32::INFINITY,
+        repeat: 0,
+        toggles: HashMap::new(),
+        bleed: (0.0, 0.0),
     };
     let env = Env {
         color: cx.colors.text,

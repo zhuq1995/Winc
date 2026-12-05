@@ -55,6 +55,8 @@ preview-svg-missing-text-path = 沿路径排列的文字
 ## Markdown 预览
 
 preview-markdown-image-alt = 图片
+preview-markdown-diagram-expand = 展开全部
+preview-markdown-diagram-collapse = 收起
 preview-markdown-code-copied = 已复制代码
 preview-markdown-heading-not-found = 未在文档中找到此标题
 preview-markdown-toc-pin = 钉住标题列表
@@ -115,5 +117,7 @@ preview-pdf-zoom = PDF 缩放 { $zoom }%
 preview-picture-zoom = 图片缩放 { $zoom }%
 preview-pdf-encrypted = 不支持预览加密的 PDF
 preview-pdf-empty = PDF 中无页面
+preview-pdf-too-large = 文件过大
+preview-pdf-not-regular-file = 不是普通文件
 preview-pdf-render-failed = 无法渲染此页
 preview-pdf-render-failed-code = 无法渲染此页（错误代码 { $code }）

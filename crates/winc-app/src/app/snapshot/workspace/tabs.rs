@@ -272,6 +272,7 @@ fn images_open_as_previews_decoded_in_the_background() {
         paths: vec![root.join("red.jpg")],
         rescan: false,
         git: false,
+        repository: false,
     });
     app.wait_for_images();
     let picture = app.editor.active().unwrap().picture().unwrap();

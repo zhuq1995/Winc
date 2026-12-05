@@ -34,6 +34,7 @@ fn location_menu_copies_the_selected_worktree_name() {
     .map(|(path, branch)| Worktree {
         path,
         head: Some(Head::Branch(branch.into())),
+        oid: None,
         locked: false,
         prunable: false,
     })

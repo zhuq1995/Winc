@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use winc_editor::format::Cancel;
 use winc_editor::git::{Remote, TagTarget, repository_dir_name};
 use winc_i18n::t;
 
@@ -107,7 +108,7 @@ impl App {
             parent,
             t!("git-op-clone", name = name.as_str()),
             move |git, parent| {
-                git.clone_repository(parent, &url, &target)
+                git.clone_repository(parent, &url, &target, &Cancel::default(), |_| {})
                     .map(|summary| (summary, Then::Open(dir, new_window)))
             },
         );

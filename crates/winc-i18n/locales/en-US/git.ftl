@@ -54,6 +54,7 @@ git-stash-more = { $count ->
     [one] 1 more stash…
    *[other] { $count } more stashes…
 }
+git-stash-too-many = Too many files are selected to stash at once on Windows. Select whole folders, or stash in several parts.
 git-stash-no-files = This stash has no changes to show
 git-stash-apply = Apply
 git-stash-pop = Pop
@@ -765,6 +766,7 @@ git-blame-uncommitted = Uncommitted changes
 git-blame-line-uncommitted = This line hasn’t been committed
 git-rebase-not-on-branch = This commit isn’t on the current branch
 git-rebase-has-merges = The range contains merge commits, so it can’t be rebased interactively
+git-rebase-moved = The current branch changed in the meantime; try again
 git-op-rebase = rebasing interactively
 git-op-rebase-load = reading commits
 git-rebase-title = Interactive Rebase

@@ -16,12 +16,10 @@ use super::*;
 type Tile = ([f32; 6], Rc<Layer>);
 
 thread_local! {
- /// 当前这次 [`Drawing::render`] 中各图案最近绘制的图块，按图案地址查找，记录图块对应的
- /// 变换（图块坐标到画布像素）。
-    /// （图块坐标到画布像素）。
+    /// 当前这次 [`Drawing::render`] 中各图案最近绘制的图块，按图案地址查找，记录图块对应的
+    /// 变换（图块坐标到画布像素）。
     ///
- /// 一个图案常被数千个形状引用，变换相同时图块只绘制一次。每个图案只保留最近绘制的图块，
- /// 渲染结束时清空，不随绘图常驻内存。
+    /// 一个图案常被数千个形状引用，变换相同时图块只绘制一次。每个图案只保留最近绘制的图块，
     /// 渲染结束时清空，不随绘图常驻内存。
     static TILES: RefCell<HashMap<*const Pattern, Tile>> = RefCell::new(HashMap::new());
 }
@@ -79,19 +77,16 @@ impl Area {
 
 /// 覆盖度缓冲的像素数相对画布像素数的最大倍数（倍）。
 ///
-/// 路径外框对应的缓冲像素数超过画布像素数的该倍数（且超过 2^20 像素）时，只渲染画布内
-/// 的部分。
-/// 按外框直接渲染的缓冲可能极大：`<rect width="20000" height="20000">` 的覆盖度缓冲
-/// 为 4 × 10^8 字节（约 400 MB）；宽高之积超过 `u32` 范围时，zeno 内部的 `u32` 乘法在 debug
-/// 构建中会 panic。该值是经验值，作用范围为覆盖度缓冲的分配上限。
+/// 路径外框对应的缓冲像素数超过画布像素数的该倍数（且超过 2^20 像素）时，只渲染画布内的部分。
+/// `<rect width="20000" height="20000">` 的覆盖度缓冲为 4 × 10^8 字节（约 400 MB）；宽高之积
+/// 超过 `u32` 范围时，zeno 内部的 `u32` 乘法在 debug 构建中会 panic。该值取自调参。
 const MAX_AREA_SHARE: usize = 4;
 
 /// 把路径渲染为覆盖度缓冲，返回缓冲及其在画布坐标中的位置。
 ///
-/// 路径外框的像素数超过上限时，只渲染画布范围内的部分（范围之外本来也不可见）。上限取画布
-/// 路径外框的像素数超过上限时只渲染画布内的部分，上限取画布像素数的 [`MAX_AREA_SHARE`]
-/// 倍与 2^20 像素（1 048 576 像素）中的较大者；
-/// 未超过上限时仍按外框渲染，像素结果不变。
+/// 路径外框的像素数超过上限时，只渲染画布范围内的部分（范围之外不可见）；上限取画布像素数的
+/// [`MAX_AREA_SHARE`] 倍与 2^20 像素（1 048 576 像素）中的较大者。未超过上限时按外框渲染，
+/// 像素结果不变。
 fn render_mask<'a>(
     mask: &mut Mask<'a, '_, &'a Vec<Command>>,
     width: usize,
@@ -119,9 +114,8 @@ fn render_mask<'a>(
 ///
 /// zeno 的光栅化使用 24.8 定点数（8 位小数），`dx * fy1` 这类 `i32` 乘积在坐标达到
 /// 2^15 = 32768 像素时会溢出（release 回绕，debug 构建 panic），描边还会向外扩出线宽。
-/// 8192 像素是经验值：预览按编辑区的物理像素尺寸渲染，一般小于该值，被限制掉的部分
-/// 本来就在画布之外。
-/// 本来就在画布之外。
+/// 8192 像素为溢出界限的四分之一：预览按编辑区的物理像素尺寸渲染，一般小于该值，被限制掉的
+/// 部分在画布之外。
 const LIMIT: f32 = 8192.0;
 
 /// 光栅化时整张图长边的上限（像素），等于画布坐标的范围上限。
@@ -305,6 +299,9 @@ impl Layer {
 /// 返回 `src` 按 source-over 叠加到 `dst` 上的结果。
 /// `src` 为预乘颜色，且先按 `coverage`/255 缩放；结果是预乘颜色。
 fn over(dst: [u8; 4], src: [u8; 4], coverage: u32) -> [u8; 4] {
+    if coverage == 255 && src[3] == 255 {
+        return src;
+    }
     let s = |c: u8| (u32::from(c) * coverage + 127) / 255;
     let sa = s(src[3]);
     let keep = 255 - sa;
@@ -372,8 +369,7 @@ impl<'a> Sampler<'a> {
 }
 
 /// 创建图案的取色器：按图块在画布上的大小把图块绘制出来，之后按坐标对图块尺寸取模。
-/// 每边尺寸限制在 1 到 2048 像素（经验值），避免图块过大时内存占用失控。
-/// 内存占用失控）把图块绘制出来，之后按坐标对图块尺寸取模取色。
+/// 每边尺寸限制在 1 到 2048 像素（取自调参），避免图块过大时内存占用失控。
 fn pattern_sampler(p: &Pattern, to_pixels: Affine) -> Sampler<'static> {
     let device = p.transform.then(to_pixels);
     let [a, b, c, d, ..] = device.0;
@@ -449,12 +445,11 @@ impl Drawing {
 
     /// 绘制整张图为 `size`（宽、高，像素）时其中 `region` 部分的位图（非预乘的 RGBA）。
     ///
-    /// `region` 依次为该部分左上角的横、纵坐标和宽、高（像素），结果的大小为其宽、高；`size`
-    /// 与 `region` 的宽、高为 0 时按 1 处理。内存取决于 `region` 的大小，与 `size` 无关：放大后
-    /// 只需要可见的部分时使用。`size` 的长边不应超过 [`MAX_EDGE`]。
+    /// `region` 依次为该部分左上角的横、纵坐标和宽、高（像素），结果的大小为其宽、高；`size` 与
+    /// `region` 的宽、高为 0 时按 1 处理。`size` 的长边不应超过 [`MAX_EDGE`]。内存取决于
+    /// `region` 的大小，与 `size` 无关。
     ///
-    /// 滤镜只处理 `region` 内的像素：模糊等滤镜在 `region` 的边缘取不到外侧的内容，这些位置的
-    /// 结果与绘制整张图后裁剪略有差别。
+    /// 滤镜只处理 `region` 内的像素：边缘处的模糊等滤镜结果与绘制整张图后裁剪略有差别。
     pub fn render_region(&self, size: (u32, u32), [x, y, width, height]: [u32; 4]) -> Pixels {
         let (w, h) = (width.max(1) as usize, height.max(1) as usize);
         let whole = (size.0.max(1) as f32, size.1.max(1) as f32);
@@ -467,6 +462,8 @@ impl Drawing {
         for [r, g, b, a] in layer.px {
             if a == 0 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
+            } else if a == 255 {
+                rgba.extend_from_slice(&[r, g, b, a]);
             } else {
                 let un =
                     |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
@@ -495,6 +492,9 @@ pub(super) fn draw_items(items: &[Item], layer: &mut Layer, viewport: Affine) {
 /// 绘制一个组：先画在单独的一层上，依次应用滤镜、裁剪和蒙版，再按不透明度和混合模式
 /// 叠加回 `layer`。
 fn draw_group(group: &Group, layer: &mut Layer, viewport: Affine) {
+    if group.filter.is_none() && !any_on_canvas(&group.items, layer, viewport) {
+        return;
+    }
     let mut inner = Layer::new(layer.width, layer.height);
     draw_items(&group.items, &mut inner, viewport);
     if let Some(filter) = &group.filter {
@@ -611,8 +611,72 @@ fn mask_coverage(mask: &MaskRef, viewport: Affine, width: usize, height: usize) 
 }
 
 /// 绘制一个形状：填充与描边分别光栅化，按 `paint-order` 决定的先后叠加。
+/// 外框 `rect` 经 `to_pixels` 变换、再向外扩 `grow` 像素后，是否与画布有交集。
+///
+/// 坐标不是有限数时按有交集处理。
+fn on_canvas(rect: [f32; 4], to_pixels: Affine, grow: f32, layer: &Layer) -> bool {
+    let [x, y, w, h] = rect;
+    let corners =
+        [(x, y), (x + w, y), (x, y + h), (x + w, y + h)].map(|(x, y)| to_pixels.apply(x, y));
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in corners {
+        if !x.is_finite() || !y.is_finite() {
+            return true;
+        }
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    x1 + grow >= 0.0
+        && y1 + grow >= 0.0
+        && x0 - grow <= layer.width as f32
+        && y0 - grow <= layer.height as f32
+}
+
+/// 形状的描边超出路径外框的最大距离（画布像素），含 1 像素的抗锯齿边缘；没有描边时为 1。
+fn outset(shape: &Shape, to_pixels: Affine) -> f32 {
+    let Some((_, style)) = &shape.stroke else {
+        return 1.0;
+    };
+    let [a, b, c, d, ..] = to_pixels.0;
+    let scale = (a * a + b * b).sqrt().max((c * c + d * d).sqrt());
+    let factor = if style.non_scaling { 1.0 } else { scale };
+    // 尖角最远伸出半个线宽的 `miter` 倍，方形线帽伸出半个线宽的 √2 倍。
+    style.width * factor * 0.5 * style.miter.max(1.5) + 1.0
+}
+
+/// `items` 中是否有图元落在画布内；带滤镜的组按落在画布内处理。
+fn any_on_canvas(items: &[Item], layer: &Layer, viewport: Affine) -> bool {
+    items.iter().any(|item| match item {
+        Item::Shape(shape) => {
+            let to_pixels = shape.transform.then(viewport);
+            on_canvas(shape.bounds, to_pixels, outset(shape, to_pixels), layer)
+        }
+        Item::Image(image) => on_canvas(
+            image_rect(image),
+            image.transform.then(viewport),
+            1.0,
+            layer,
+        ),
+        Item::Group(group) => {
+            group.filter.is_some() || any_on_canvas(&group.items, layer, viewport)
+        }
+    })
+}
+
+/// 图片在自己坐标里的外框 `[x, y, w, h]`。
+fn image_rect(image: &ImageItem) -> [f32; 4] {
+    [
+        0.0,
+        0.0,
+        image.pixels.width as f32,
+        image.pixels.height as f32,
+    ]
+}
+
 fn draw_shape(shape: &Shape, layer: &mut Layer, viewport: Affine) {
     let to_pixels = shape.transform.then(viewport);
+    if !on_canvas(shape.bounds, to_pixels, outset(shape, to_pixels), layer) {
+        return;
+    }
     // 形状至少有填充或描边之一，两者共用变换到画布坐标的路径。
     let device = device_path(&shape.path, to_pixels);
     let fill = |layer: &mut Layer| {
@@ -661,6 +725,9 @@ fn draw_shape(shape: &Shape, layer: &mut Layer, viewport: Affine) {
 /// 稀疏的像素。
 fn draw_image(image: &ImageItem, layer: &mut Layer, viewport: Affine) {
     let mut to_pixels = image.transform.then(viewport);
+    if !on_canvas(image_rect(image), to_pixels, 1.0, layer) {
+        return;
+    }
     let (iw, ih) = (image.pixels.width as f32, image.pixels.height as f32);
     let [a, b, c, d, ..] = to_pixels.0;
     let (sx, sy) = ((a * a + b * b).sqrt(), (c * c + d * d).sqrt());

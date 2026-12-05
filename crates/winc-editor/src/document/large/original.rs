@@ -1,4 +1,6 @@
 //! 磁盘上的原文：分段并行扫描以建立检查点索引，按行号或字符位置定位并读取字节。
+//!
+//! 远端的原文先复制到本机（[`Mirror`]）：界面线程上按需读取的都是本机的副本。
 
 use super::*;
 
@@ -13,9 +15,53 @@ pub(super) struct Checkpoint {
     pub(super) char: u64,
 }
 
+/// 远端文件在本机的副本：[`Original::file`] 指向副本，内容都从副本读取；远端的文件只用来核对
+/// 原有的末尾、取回末尾追加的内容（见 `LargeText::grow`）。
+pub(super) struct Mirror {
+    /// 远端的文件。
+    remote: Handle,
+    /// 本机的副本，可写：取回的追加内容写在副本的同一位置。
+    copy: Arc<std::fs::File>,
+}
+
+impl Mirror {
+    /// 创建副本 `copy`（内容已与 `remote` 相同）对应的记录。
+    pub(super) fn new(remote: Handle, copy: std::fs::File) -> Self {
+        Self {
+            remote,
+            copy: Arc::new(copy),
+        }
+    }
+
+    /// 取回远端文件字节偏移 `from..to` 的内容，写到副本的同一位置；应在后台线程调用。
+    pub(super) fn fetch(&self, from: u64, to: u64) -> io::Result<()> {
+        let mut buf = vec![0; CHUNK];
+        let mut at = from;
+        while at < to {
+            let want = usize::try_from(to - at).map_or(buf.len(), |n| n.min(buf.len()));
+            let n = self.remote.read_full(at, &mut buf[..want])?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            winc_backend::local::write_at(&self.copy, at, &buf[..n])?;
+            at += n as u64;
+        }
+        Ok(())
+    }
+
+    fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            remote: self.remote.try_clone()?,
+            copy: Arc::clone(&self.copy),
+        })
+    }
+}
+
 /// 磁盘上的原文件及其行索引。
 pub(super) struct Original {
     pub(super) file: Handle,
+    /// 原文在远端时，本机副本与远端文件的对应；`file` 指向副本。
+    pub(super) mirror: Option<Mirror>,
     /// 文件开头是否有 UTF-8 BOM。
     pub(super) bom: bool,
     /// 内容在文件中的起点（字节偏移）：有 BOM 时跳过它。
@@ -78,6 +124,7 @@ impl Original {
     pub(super) fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             file: self.file.try_clone()?,
+            mirror: self.mirror.as_ref().map(Mirror::try_clone).transpose()?,
             checkpoints: self.checkpoints.clone(),
             marks: self.marks.clone(),
             tail: self.tail.clone(),
@@ -85,19 +132,31 @@ impl Original {
         })
     }
 
-    /// 原有内容的末尾（最多 4 KiB）是否与建索引时记录的 `tail` 相同。
+    /// 原文实际所在的文件：远端的原文是远端的文件，否则是 `file`。
+    pub(super) fn source(&self) -> &Handle {
+        self.mirror
+            .as_ref()
+            .map_or(&self.file, |mirror| &mirror.remote)
+    }
+
+    /// 原有内容的末尾（最多 4 KiB）是否与建索引时记录的 `tail` 相同；远端的原文与远端的文件
+    /// 比较。
     ///
     /// 相同时认定原有内容没有变化，文件变长只是因为在末尾追加了内容。
     pub(super) fn tail_intact(&self) -> bool {
         let check = self.len.min(4 << 10);
         let mut now = vec![0; check as usize];
-        self.file
+        self.source()
             .read_full(self.base + self.len - check, &mut now)
             .is_ok_and(|n| n == now.len() && now == self.tail)
     }
 
     /// 打开 `file` 并按 `workers` 个线程分段扫描并建立索引（实际线程数见 [`LargeText::open`]）。
-    pub(super) fn open(file: Handle, workers: u64) -> io::Result<Self> {
+    pub(super) fn open(
+        file: Handle,
+        workers: u64,
+        progress: Option<&ReadProgress>,
+    ) -> io::Result<Self> {
         let metadata = file.metadata()?;
         let mut head = [0u8; 3];
         let bom = file.read_full(0, &mut head)? == 3 && head == UTF8_BOM;
@@ -105,6 +164,7 @@ impl Original {
 
         let mut original = Original {
             file,
+            mirror: None,
             bom,
             base,
             size: metadata.len,
@@ -119,20 +179,21 @@ impl Original {
             longest_line: 0,
             tail: Vec::new(),
         };
-        original.index(workers)?;
+        original.index(workers, progress)?;
         Ok(original)
     }
 
     /// 把内容切成约 `count` 段并行扫描，再按顺序合并各段的检查点。
-    fn index(&mut self, count: u64) -> io::Result<()> {
+    fn index(&mut self, count: u64, progress: Option<&ReadProgress>) -> io::Result<()> {
         let bounds = segment_bounds(&self.file, self.base, self.len, count)?;
 
         // 每段使用一个后台线程；线程不能借用 `self.file`，因此克隆文件句柄后以 `Arc` 共享。
         let file = Arc::new(self.file.try_clone()?);
         let (base, parts) = (self.base, bounds.len() - 1);
         let bounds: Arc<[u64]> = bounds.into();
+        let progress = progress.cloned();
         let segments = crate::background::split(parts, parts, move |i| {
-            scan_segment(&file, base, bounds[i], bounds[i + 1])
+            scan_segment(&file, base, bounds[i], bounds[i + 1], progress.as_ref())
         })
         .into_iter()
         .collect::<io::Result<Vec<_>>>()?;
@@ -314,10 +375,15 @@ fn segment_bounds(file: &Handle, base: u64, len: u64, count: u64) -> io::Result<
 /// 扫描内容中 `from..to`（字节偏移）这一段：设置检查点、统计换行和字符、找出最长的行、校验 UTF-8。
 ///
 /// `from` 必须是行首。
-pub(super) fn scan_segment(file: &Handle, base: u64, from: u64, to: u64) -> io::Result<Segment> {
-    // 按平均每行 64 字节预估检查点个数，一次分配到位，避免反复扩容留下的内存碎片；估计值的
-    // 偏差只影响扩容次数，不影响结果。
-    let mut checkpoints = Vec::with_capacity(((to - from) / (CHECKPOINT_LINES * 64)) as usize + 1);
+pub(super) fn scan_segment(
+    file: &Handle,
+    base: u64,
+    from: u64,
+    to: u64,
+    progress: Option<&ReadProgress>,
+) -> io::Result<Segment> {
+    // 相邻检查点至少相距 `CHECKPOINT_MIN_BYTES`，个数不超过这个上界：一次分配到位，不扩容。
+    let mut checkpoints = Vec::with_capacity(((to - from) / CHECKPOINT_MIN_BYTES) as usize + 1);
     let mut last = Checkpoint {
         line: 0,
         byte: from,
@@ -335,72 +401,92 @@ pub(super) fn scan_segment(file: &Handle, base: u64, from: u64, to: u64) -> io::
         first_crlf: None,
         longest_line: 0,
     };
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = vec![0u8; SCAN_CHUNK];
     let mut line_start = from;
 
     while segment.end < to {
-        let want = ((to - segment.end) as usize).min(CHUNK);
+        let want = ((to - segment.end) as usize).min(SCAN_CHUNK);
         let n = file.read_full(base + segment.end, &mut buf[..want])?;
 
         if n == 0 {
             break;
         }
 
-        // 块尾被截断的多字节字符留给下一块，使每块都能单独校验和统计字符。
-        let take = if n < CHUNK {
-            n
-        } else {
-            complete_prefix(&buf[..n]).max(1)
-        };
-        let chunk = &buf[..take];
-        let valid = std::str::from_utf8(chunk).is_ok();
-        let count = |bytes: &[u8]| {
-            if valid {
-                count_valid(bytes)
+        // 读到的内容按 `CHUNK` 一块依次处理。
+        let mut done = 0;
+        while done < n {
+            let size = (n - done).min(CHUNK);
+            // 块尾被截断的多字节字符留给下一块，使每块都能单独校验和统计字符。
+            let take = if n < SCAN_CHUNK && done + size == n {
+                size
             } else {
-                char_count(bytes)
+                complete_prefix(&buf[done..done + size])
+            };
+            // 读满的内容末尾只剩不完整的字符：留给下一次读取。
+            if take == 0 && done > 0 {
+                break;
             }
-        };
-        let mut counted = 0;
-        segment.utf8 &= valid;
+            let take = take.max(1);
+            let chunk = &buf[done..done + take];
+            done += take;
+            // 全是 ASCII 的块字符数等于字节数，不必逐字节数。
+            let ascii = chunk.is_ascii();
+            let valid = ascii || std::str::from_utf8(chunk).is_ok();
+            let count = |bytes: &[u8]| {
+                if ascii {
+                    bytes.len() as u64
+                } else if valid {
+                    count_valid(bytes)
+                } else {
+                    char_count(bytes)
+                }
+            };
+            let mut counted = 0;
+            segment.utf8 &= valid;
 
-        for i in memchr::memchr_iter(b'\n', chunk) {
-            let at = segment.end + i as u64;
-            segment
-                .first_crlf
-                .get_or_insert(i > 0 && chunk[i - 1] == b'\r');
-            segment.longest_line = segment.longest_line.max(at - line_start);
-            segment.newlines += 1;
-            line_start = at + 1;
+            for i in memchr::memchr_iter(b'\n', chunk) {
+                let at = segment.end + i as u64;
+                segment
+                    .first_crlf
+                    .get_or_insert(i > 0 && chunk[i - 1] == b'\r');
+                segment.longest_line = segment.longest_line.max(at - line_start);
+                segment.newlines += 1;
+                line_start = at + 1;
 
-            if segment.newlines - last.line >= CHECKPOINT_LINES
-                || line_start - last.byte >= CHECKPOINT_BYTES
-            {
-                segment.chars += count(&chunk[counted..=i]);
-                counted = i + 1;
-                last = Checkpoint {
+                let bytes = line_start - last.byte;
+                if (segment.newlines - last.line >= CHECKPOINT_LINES
+                    && bytes >= CHECKPOINT_MIN_BYTES)
+                    || bytes >= CHECKPOINT_BYTES
+                {
+                    segment.chars += count(&chunk[counted..=i]);
+                    counted = i + 1;
+                    last = Checkpoint {
+                        line: segment.newlines,
+                        byte: line_start,
+                        char: segment.chars,
+                    };
+                    segment.checkpoints.push(last);
+                }
+            }
+
+            segment.chars += count(&chunk[counted..]);
+            segment.end += take as u64;
+            if let Some(progress) = progress {
+                progress.add(take as u64);
+            }
+
+            // 块尾位于一行中间，且距这一行最近的记录已超过 `CHECKPOINT_BYTES`：在块尾记录位置。
+            let recorded = segment
+                .marks
+                .last()
+                .map_or(last.byte, |m| m.byte.max(last.byte));
+            if segment.end > line_start && segment.end - recorded >= CHECKPOINT_BYTES {
+                segment.marks.push(Checkpoint {
                     line: segment.newlines,
-                    byte: line_start,
+                    byte: segment.end,
                     char: segment.chars,
-                };
-                segment.checkpoints.push(last);
+                });
             }
-        }
-
-        segment.chars += count(&chunk[counted..]);
-        segment.end += take as u64;
-
-        // 块尾位于一行中间，且距这一行最近的记录已超过 `CHECKPOINT_BYTES`：在块尾记录位置。
-        let recorded = segment
-            .marks
-            .last()
-            .map_or(last.byte, |m| m.byte.max(last.byte));
-        if segment.end > line_start && segment.end - recorded >= CHECKPOINT_BYTES {
-            segment.marks.push(Checkpoint {
-                line: segment.newlines,
-                byte: segment.end,
-                char: segment.chars,
-            });
         }
     }
 
