@@ -344,7 +344,7 @@ fn only_variables_set_on_the_command_are_forwarded() {
     );
 
     // 没有 `WSLENV` 的命令不受影响。
-    let mut command = Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     drop_unset(&mut command);
     assert!(command.get_envs().all(|(name, _)| name != "WSLENV"));
 }

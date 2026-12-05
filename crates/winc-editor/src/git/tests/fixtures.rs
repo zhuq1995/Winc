@@ -110,7 +110,7 @@ pub(in crate::git) fn fixture_command(root: &Path) -> Command {
         )
     });
     let (program, msys) = &*PROGRAM;
-    let mut command = Command::new(program);
+    let mut command = crate::test_util::quiet(Command::new(program));
     command
         .arg("-C")
         .arg(root)
@@ -135,6 +135,8 @@ pub(in crate::git) fn init_repo(root: &Path) {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+        // 本机全局 `core.autocrlf` 影响检出内容：仓库里固定为 false，测试不随机器配置变化。
+        append_config(dir, "[core]\n\tautocrlf = false\n");
     });
 }
 

@@ -66,7 +66,7 @@ fn only_folders_without_tracked_files_can_be_ignored_as_a_whole() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "x\n").unwrap();
     }
-    let add = std::process::Command::new("git")
+    let add = crate::test_util::quiet(std::process::Command::new("git"))
         .arg("-C")
         .arg(&root)
         .args(["add", "src/main.rs", "s/y"])

@@ -1058,7 +1058,7 @@ fn folders_on_a_remote_host_are_searched_on_the_host() {
 
     // 是仓库：遵守忽略规则，要求时也搜索被忽略的文件。
     write(&local, ".gitignore", b"dist/\nnode_modules/\n");
-    let git = std::process::Command::new("git")
+    let git = crate::test_util::quiet(Command::new("git"))
         .args(["init", "-q"])
         .current_dir(&local)
         .status();

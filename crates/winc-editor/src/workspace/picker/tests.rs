@@ -870,7 +870,7 @@ fn files_on_a_remote_host_are_listed_by_one_command_there() {
 
     // 是仓库：被忽略的文件不收录，未跟踪的仍然收录。
     std::fs::write(local.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
-    let git = std::process::Command::new("git")
+    let git = crate::test_util::quiet(Command::new("git"))
         .args(["init", "-q"])
         .current_dir(&local)
         .status();

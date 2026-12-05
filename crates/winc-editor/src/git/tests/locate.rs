@@ -36,7 +36,7 @@ fn the_credential_helper_value_quotes_the_program_for_the_shell() {
 #[test]
 fn the_credential_helper_is_appended_to_the_command_environment() {
     use crate::git::locate::add_credential_helper;
-    let mut command = std::process::Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     add_credential_helper(&mut command, Path::new("/opt/winc"));
     let envs: Vec<(String, String)> = command
         .get_envs()

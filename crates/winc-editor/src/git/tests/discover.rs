@@ -58,7 +58,7 @@ fn nested_repositories_are_not_untracked_files() {
     };
     let dir = crate::test_util::scratch("git-nested-status");
     let sh = |dir: &Path, args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])

@@ -187,7 +187,7 @@ fn remote_questions_are_answered_by_the_local_askpass_program() {
                   printf '%s|%s|%s\\n' \"$WINC_GIT_ASKPASS\" \"$SSH_ASKPASS_PROMPT\" \"$1\"\n";
     winc_backend::testing::write_script(&program, script);
 
-    let mut command = Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     command.arg("fetch").env("LC_ALL", "C");
     assert!(Askpass::of(&command).is_none());
     command
@@ -211,7 +211,7 @@ fn remote_questions_are_answered_by_the_local_askpass_program() {
     );
     assert_eq!(answer("", "refuse"), None);
     // 本机的 askpass 程序和端点不发到远端，其余显式设置的变量仍然传递。
-    let mut plain = Command::new("git");
+    let mut plain = crate::test_util::quiet(Command::new("git"));
     plain.arg("fetch").env("LC_ALL", "C");
     let sent = |command: &Command| format!("{:?}", remote_exec(command, Vec::new()));
     assert_eq!(sent(&command), sent(&plain));

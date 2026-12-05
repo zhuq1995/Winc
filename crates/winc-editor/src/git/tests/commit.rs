@@ -5,7 +5,11 @@ use super::*;
 
 /// 在目录 `root` 里运行 `git args`，返回标准输出。
 fn sh(root: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output();
+    let out = crate::test_util::quiet(Command::new("git"))
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output();
     String::from_utf8(out.unwrap().stdout).unwrap()
 }
 

@@ -41,7 +41,7 @@ fn line_counts_cover_staged_unstaged_partial_and_unborn() {
     let dir = crate::test_util::scratch("git-status-diff-stats");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -153,7 +153,7 @@ fn tracked_files_past_the_limit_leave_untracked_counts_alone() {
     for i in 0..=LINE_COUNT_FILES {
         std::fs::write(root.join(format!("staged-{i}.txt")), "x\n").unwrap();
     }
-    let out = Command::new("git")
+    let out = crate::test_util::quiet(Command::new("git"))
         .arg("-C")
         .arg(&root)
         .args(["add", "."])

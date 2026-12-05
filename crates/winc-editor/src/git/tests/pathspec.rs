@@ -123,7 +123,7 @@ fn stashing_many_files_makes_one_stash() {
         .unwrap();
     git.commit(&dir, "first", false, false).unwrap();
     git.stash_paths(&dir, "many", &files).unwrap();
-    let list = Command::new("git")
+    let list = crate::test_util::quiet(Command::new("git"))
         .arg("-C")
         .arg(&dir)
         .args(["stash", "list"])

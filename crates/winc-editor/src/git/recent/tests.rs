@@ -54,7 +54,7 @@ fn recent_reads_the_branch_and_its_upstream_with_a_graph() {
     };
     let dir = crate::test_util::scratch("git-recent");
     let sh = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
+        let ok = crate::test_util::quiet(std::process::Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])

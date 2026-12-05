@@ -489,16 +489,29 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
                 // 1 XY sub mH mI mW hH hI path
                 let mut parts = text.splitn(9, |b| *b == b' ');
                 let xy = parts.nth(1)?;
-                let rest = parts.nth(6)?;
-                push_entry(&mut status, entry(path(rest), None, xy)?);
+                let modes = [parts.nth(1)?, parts.next()?, parts.next()?];
+                let rest = parts.nth(2)?;
+                push_entry(
+                    &mut status,
+                    entry(path(rest), None, xy, modes.contains(&SYMLINK_MODE))?,
+                );
             }
             b'2' => {
                 // 2 XY sub mH mI mW hH hI Xscore path，后面的一个字段是原来的路径。
                 let mut parts = text.splitn(10, |b| *b == b' ');
                 let xy = parts.nth(1)?;
-                let rest = parts.nth(7)?;
+                let modes = [parts.nth(1)?, parts.next()?, parts.next()?];
+                let rest = parts.nth(3)?;
                 let from = fields.next()?;
-                push_entry(&mut status, entry(path(rest), Some(path(from)), xy)?);
+                push_entry(
+                    &mut status,
+                    entry(
+                        path(rest),
+                        Some(path(from)),
+                        xy,
+                        modes.contains(&SYMLINK_MODE),
+                    )?,
+                );
             }
             b'u' => {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
@@ -510,6 +523,7 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
                     staged: None,
                     unstaged: Some(Change::Conflicted),
                     is_dir: false,
+                    is_symlink: false,
                 };
                 push_entry(&mut status, conflict);
             }
@@ -523,6 +537,7 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
                     staged: None,
                     unstaged: Some(Change::Untracked),
                     is_dir: dir.is_some(),
+                    is_symlink: false,
                 };
                 push_entry(&mut status, untracked);
             }
@@ -542,6 +557,8 @@ pub(super) fn parse_status(output: &[u8], root: &Path) -> Option<Status> {
     Some(status)
 }
 
+/// `git status --porcelain=v2` 记录里符号链接的模式（`120000`）。
+const SYMLINK_MODE: &[u8] = b"120000";
 /// 把一条变化记进 `status`；已有 [`STATUS_LIMIT`] 条时不再记，并标记为截断。
 fn push_entry(status: &mut Status, entry: Entry) {
     if status.entries.len() < STATUS_LIMIT {
@@ -580,7 +597,7 @@ fn parse_header(line: &[u8], status: &mut Status) {
     }
 }
 
-fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8]) -> Option<Entry> {
+fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8], is_symlink: bool) -> Option<Entry> {
     let [x, y] = xy else { return None };
     Some(Entry {
         path,
@@ -588,6 +605,7 @@ fn entry(path: PathBuf, from: Option<PathBuf>, xy: &[u8]) -> Option<Entry> {
         staged: Change::from_code(*x),
         unstaged: Change::from_code(*y),
         is_dir: false,
+        is_symlink,
     })
 }
 

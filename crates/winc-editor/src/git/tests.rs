@@ -120,6 +120,7 @@ fn only_deletions_with_nothing_else_unstaged_count_as_staged() {
         staged,
         unstaged,
         is_dir: false,
+        is_symlink: false,
     };
     assert!(entry(Some(Change::Deleted), None).staged_deletion());
     // 删除还没有暂存、暂存后又改动了工作区中的同名文件，或暂存的是其他变化：都不算。
@@ -290,7 +291,7 @@ fn runs_the_real_git() {
     let dir = crate::test_util::scratch("git");
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args([
@@ -599,7 +600,7 @@ fn reading_scopes_one_by_one_finds_the_same_risks() {
     let dir = crate::test_util::scratch("trust-scopes");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -736,7 +737,7 @@ fn untrusted_repository_commands_do_not_run() {
     let dir = crate::test_util::scratch("trust");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -877,7 +878,7 @@ fn push_skips_remotes_that_look_like_options() {
     let dir = crate::test_util::scratch("push-remote");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -923,7 +924,7 @@ fn inherited_repository_variables_do_not_redirect_git() {
     };
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -1013,7 +1014,7 @@ fn staging_records_edits_and_deletions_literally() {
     };
     let dir = crate::test_util::scratch("git-stage");
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -1076,7 +1077,11 @@ fn undoing_a_commit_keeps_its_changes_staged() {
     let dir = crate::test_util::scratch("git-undo-commit");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(&root).args(args).output();
+        let out = crate::test_util::quiet(Command::new("git"))
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output();
         String::from_utf8(out.unwrap().stdout).unwrap()
     };
     init_repo(&root);
@@ -1162,7 +1167,7 @@ fn operations_ask_through_the_askpass_program_and_keep_their_output() {
     );
     winc_backend::testing::write_script(&program, &body);
     assert!(
-        Command::new("git")
+        crate::test_util::quiet(Command::new("git"))
             .args(["init", "-q"])
             .arg(&root)
             .status()
@@ -1235,7 +1240,7 @@ fn a_repository_on_a_remote_host_is_read_through_its_connection() {
     };
     let root = crate::test_util::scratch("git-remote");
     let sh = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -1320,7 +1325,7 @@ fn the_pull_mode_reads_the_branch_setting_first() {
     };
     let dir = crate::test_util::scratch("git-pull-mode");
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(args)

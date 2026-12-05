@@ -80,7 +80,7 @@ fn merge_conflicts_resolve_and_commit() {
     };
     let dir = crate::test_util::scratch("merge");
     let git_in = |args: &[&str]| {
-        Command::new("git")
+        crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -150,7 +150,7 @@ fn partial_commits_keep_other_staged_files_and_the_execute_bit() {
     let dir = crate::test_util::scratch("git-partial-index");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -193,7 +193,7 @@ fn partial_commits_failed_commits_and_missing_contents() {
     let dir = crate::test_util::scratch("git-unborn");
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -296,7 +296,7 @@ fn revisions_resolve_to_commits_and_amended_ones_are_outside_the_log() {
     };
     let dir = crate::test_util::scratch("git-resolve-revision");
     let sh = |args: &[&str]| {
-        let output = Command::new("git")
+        let output = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -359,7 +359,7 @@ fn log_filter_also_finds_a_commit_by_its_hash() {
     };
     let dir = crate::test_util::scratch("git-log-hash");
     let sh = |args: &[&str]| {
-        let output = Command::new("git")
+        let output = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -428,7 +428,7 @@ fn log_streams_read_batches_from_one_git() {
     };
     let dir = crate::test_util::scratch("git-log-stream");
     let sh = |args: &[&str]| {
-        let ok = Command::new("git")
+        let ok = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -536,7 +536,7 @@ fn reading_many_versions_matches_reading_each() {
     init_repo(&root);
     set_identity(&root, "t", "t@t");
     let git_in = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(args)
@@ -581,7 +581,7 @@ fn reading_many_versions_matches_reading_each() {
     for ((rev, path), got) in wanted.iter().zip(&many) {
         let name = path.file_name().unwrap().to_str().unwrap();
         let spec = format!("{rev}:{name}");
-        let out = Command::new("git")
+        let out = crate::test_util::quiet(Command::new("git"))
             .arg("-C")
             .arg(&root)
             .args(["cat-file", "blob", &spec])
