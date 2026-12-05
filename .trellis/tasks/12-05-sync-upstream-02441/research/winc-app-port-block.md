@@ -21,7 +21,8 @@
 
 ## 2. 阻塞原因
 
-- fork 的 `winc-app` 停在 v0.1.733 基线上再叠加自有功能；上游在 `v0.1.733..v0.2.145` 之间已把 `winc-app` 改成一窗口一 `App` 结构并迁到 `cpui-render`，新增 273 个文件、修改 414 个（`git diff --name-status HEAD v0.2.145 -- crates/winc-app`）。
+- fork 的 `winc-app` 停在 v0.1.733 基线上再叠加自有功能：`git diff --numstat HEAD <tag> -- crates/winc-app` 给出 v0.1.733 = 156 文件／10 774 行、v0.1.970 = 557 文件／88 183 行、v0.2.145 = 697 文件／133 402 行、`fcd78edf` = 790 文件／179 033 行。
+- 上游在 `v0.1.733..v0.2.145` 之间已把 `winc-app` 改成一窗口一 `App` 结构并迁到 `cpui-render`，新增 273 个文件、修改 414 个（`git diff --name-status HEAD v0.2.145 -- crates/winc-app`）。
 - 本范围的 298 条提交写在那套结构之上：LSP（`app/lsp*`、`view/lsp.rs`）、SSH、通知队列、设置页拆分、命令面板表、窗口生命周期等都按新结构组织。
 - 因此逐提交 `git apply` 的可迁移面只有 16%，且这 16% 多数是新增文件或测试，缺少调用侧与结构支撑。阶段 0 只覆盖独立 crate；`winc-app` 侧的基线缺口属于 E02（上游一窗口一 `App` 结构），与 11-27、11-30 阶段 2–4 卡在同一处。
 
