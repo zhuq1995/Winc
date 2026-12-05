@@ -214,3 +214,26 @@ LSP 在 `winc-app` 的接入（C2）触碰 `app.rs`、`lifecycle/*`、`input/*`�
 
 2.5 的决定（品牌与 F20 五条不取、F13 采用上游分组与提示、a88d32b7 不取）已记入 `fork-preservation.md`；F13 的 fork 测试 `branch_ops_are_grouped_with_separators` 断言随上游分组更新。
 
+## 7. 阶段 0 之后的实施结果
+
+阶段 0（独立 crate 对齐 v0.2.441，B 组到 `d970d730^`）已合入 `feat/upstream-02441-port`，全量门禁 2443 passed / 0 failed，fmt、clippy、musl 检查通过。
+
+`winc-app`／`winc-i18n` 侧逐提交 `git apply --check` 的结果见 `research/winc-app-port-block.md`：
+
+| 项 | 数值 |
+| --- | --- |
+| 触碰 `winc-app`／`winc-i18n` 的提交 | 234／298 |
+| 文件改动可应用 | 387／2382（16.3%） |
+| 整条提交全部文件可应用 | 4（`2db8198c`、`a72d3ad6`、`8d2afb17`、`8bf787b7`，均已落地） |
+| 部分可应用 | 116 |
+| 无文件可应用 | 114 |
+
+原因是 `winc-app` 的基线停在 v0.1.733 并叠加自有功能，上游在 `v0.1.733..v0.2.145` 之间已改为「一窗口一 `App`」并迁到 `cpui-render`（新增 273 个文件、修改 414 个）。本范围提交写在那套结构上，逐 hunk 移植需要先完成 E02 的取舍。
+
+因此 2.x 的「可移植」条目只兑现了 crate 侧（阶段 0）与 4 条全部可应用的提交；`winc-app` 侧 230 条按下列之一处理：
+
+| 方案 | 做法 | 前置 |
+| --- | --- | --- |
+| A 迁移 `winc-app` 到上游结构 | `winc-app` 对齐 v0.2.441，F01–F08、F21 重做为补丁；之后本范围提交逐条落地 | 放弃 E02；11-27 承载该迁移 |
+| B 登记缺口 | `winc-app` 停留当前基线；本范围 `winc-app` 侧改动登记 E08 | 无 |
+| C 逐功能改写 | 只挑 feat 条目按 fork 结构改写，每条 0.5–2 天 | 无 |

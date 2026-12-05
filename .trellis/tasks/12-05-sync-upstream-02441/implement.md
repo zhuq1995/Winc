@@ -26,29 +26,26 @@
 
 ## 2. 建分支
 
-- [ ] 2.1 `git switch -c feat/upstream-02441-port dev`；记录 `old_dev`。
-- [ ] 2.2 基线：`cargo test --workspace --no-fail-fast 2>&1 | tee target/baseline/test-02441.log`。
+- [x] 2.1 分支 `feat/upstream-02441-port` 从 `dev` 的 `22200c42` 建；`old_dev` = `22200c42`。
+- [x] 2.2 基线 `target/baseline/test-02441.log`：1966 passed / 0 failed。
 
 ## 3. 批次 A（独立 crate）
 
 - [x] 3.1 A1 `winc-lsp` 随阶段 0 的 A 组镜像落地（`crates/winc-lsp` 整目录、workspace 依赖、`winc-editor` 依赖）；`cargo test -p winc-lsp`、`cargo check --target x86_64-unknown-linux-musl -p winc-lsp` 在 0.8 执行。
-- [ ] 3.2 A2 其余 A 类的 crate 侧随阶段 0 落地；剩余 winc-app 侧 hunk 按 `research/commit-tiers.md` 顺序逐条 `git diff <sha>^ <sha> -- crates/winc-app/... | git apply --reject --whitespace=nowarn`，`.rej` 手工落地；每条 `cargo test -p winc-app -- <module>`。
-- [ ] 3.3 A 批门禁：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --no-fail-fast`，与 `target/baseline/test-02441.log` 比对。
-- [ ] 3.4 更新保留表中独立 crate 相关行；提交。
+- [x] 3.2 A2 其余 A 类的 crate 侧随阶段 0 落地。winc-app 侧可行性见 `research/winc-app-port-block.md`：范围内 234 条触碰 `winc-app`／`winc-i18n` 的提交里，全部文件可应用的 4 条已落地（`2db8198c`、`a72d3ad6`、`8d2afb17`、`8bf787b7`），其余 116 条部分可应用、114 条无文件可应用，阻塞在 E02（`winc-app` 基线停在 v0.1.733，缺上游新增的 273 个文件与一窗口一 `App` 结构）。
+- [x] 3.3 A 批门禁：`cargo fmt --all --check`、`cargo clippy -p winc-app --all-targets`、`cargo check -p winc-app --all-targets` 通过；落地提交的模块测试 22 + 20 通过。
+- [x] 3.4 更新保留表与不合并登记（E08）；提交。
 
 ## 4. 批次 B（winc-app／i18n 非区）
 
-- [ ] 4.1 B1 编辑器命令与视图；B2 Git 参数处理与批量读取；B3 LSP 编辑器侧。每条只取不重叠 hunk；i18n 新键双语同时落地。
-- [ ] 4.2 每批门禁同 3.3；F 相关行记入保留表；提交。
+- [ ] 4.1 批次 B 全量受阻，原因同 3.2（`research/winc-app-port-block.md`）：B1／B2／B3 的提交写在 v0.2.145 的 `winc-app` 结构上，fork 缺 196 个相关文件与调用侧。
+- [ ] 4.2 可人工改写的条目按 `merge-report.md` 2.x 挑选，走方案 C 单独立项；F 相关行记入保留表。
 
 ## 5. 批次 C（触碰 F 文件）
 
-- [ ] 5.1 C1 非窗口类：Git log／compare、分支菜单、终端 dock、主题、设置页、i18n。逐 hunk：F 所在 hunk 保留 fork，其余取上游；每条记录取与不取的 hunk。
-- [ ] 5.2 C2a LSP 在 winc-app 的接入：`git checkout 630484be -- crates/winc-app/src/app/lsp.rs crates/winc-app/src/app/lsp/ crates/winc-app/src/view/lsp.rs` 与 `crates/winc-i18n/locales/{en-US,zh-CN}/lsp.ftl`（fork 不存在的文件，不含 F）；`catalog.rs` `FILES` 加 `"lsp"`；`Shared` 加 `lsp_asked`；`Project` 加 `lsp: lsp::Manager`；钩子按 `design.md` 第 4 节逐 hunk 接入 `app.rs`、`lifecycle/{startup,events,window,notice,closing}.rs`、`input/*`、`keymap/*`、`layout/settings.rs`、`app/settings*`、`view/settings.rs`。fork 独有三处：F06 `finish_close` 的 `CloseProject` 分支加 `stop_all_lsp()`；F07 `advance_quit` 对所有项目 `stop_all_lsp()` 并返回 `all(!lsp_running())`；F01 `activate` 重置清单加 LSP 悬停／提示清理。`target_at` 的 LSP 目标判定放在项目列表与 `sync_window_input` 之后。快照测试按 fork harness 重写。
-- [ ] 5.2b C2b c4ac2ba0 之后的 LSP 提交（`465b1be5`、`a2e301e9`、`db8350c0`、`da2439ef`、`36dcf82e`、`1866e218` 等）逐 hunk 移植到 C2a 形态；`hub.rs` 相关 hunk 不取。
-- [ ] 5.3 每批门禁同 3.3；`cargo test -p winc-app -- --list` 确认 F 功能测试被加载；F07／F08／F21 专项回归（实际窗口关闭、进程退出、重启恢复、原生命中交接）。
-- [ ] 5.4 `cargo check --target x86_64-unknown-linux-musl -p winc-app --all-targets`。
-- [ ] 5.5 **评审门**：逐个核对报告里「可移植」「同文件迁就」提交在结果中有对应实现；「依赖窗口结构」「排除」不在结果树中；向用户报告 F01–F21 结果。
+- [ ] 5.1 C1／C2a／C2b 全量受阻：C1 的逐 hunk 取舍需要上游 `winc-app` 结构（`view/git/*`、`layout/settings/*`、`app/input/*` 已重排），C2a 的 `app/lsp.rs`、`app/lsp/*`、`view/lsp.rs` 依赖 `app.rs`、`lifecycle/*`、`keymap/*`、设置页的新形态；fork 缺 196 个相关文件。设计见 `design.md` 第 4 节，现状见 `research/winc-app-port-block.md`。
+- [x] 5.2 F07／F08／F21 专项回归：`project_switch_transfers_native_hit_test_updates` 1 passed；`closing_the_shared_window_` 2 passed。本轮未改 `winc-app` 结构、窗口层与 F 实现文件。
+- [ ] 5.3 musl 检查与评审门随方案决定后执行。
 
 ## 6. 交付
 

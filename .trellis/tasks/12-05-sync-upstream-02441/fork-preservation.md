@@ -73,3 +73,13 @@
 | F17 | `crates/winc-editor/src/test_util.rs::quiet` 保留并在各测试模块重新接入（命令行加 `CREATE_NO_WINDOW`）；`crates/winc-editor/src/git/tests/fixtures.rs::init_repo` 补 `core.autocrlf = false`（上游只用 `line_counts/tests.rs` 设置）。 | 实际运行：Windows 上 `cargo test --workspace` 无控制台窗口弹出，2443 passed / 0 failed。 |
 
 `winc-lsp` 随 A 组落地（`crates/winc-lsp` 整目录、`winc-editor` 依赖），阶段 1 的 A1 已随阶段 0 完成；E07（`d970d730` 之后的预览、排版与渲染改动）登记在 `fork-features.md` 的「不合并的上游功能登记」。
+
+## 批次 A2（winc-app 侧）
+
+| 编号 | 处理 | 检查结果 |
+| --- | --- | --- |
+| F01–F08、F21 | 未改动。本批只落地 4 条不触碰窗口层与项目状态的提交（开始页克隆入口、搜索替换测试、X11 图标、macOS 测试跳过）。 | 实际运行：`project_switch_transfers_native_hit_test_updates` 1 passed；`closing_the_shared_window_` 2 passed；`app::snapshot::workspace::session` 22 passed、`app::snapshot::workspace::search` 20 passed。 |
+| F09–F14 | 未改动，与阶段 0 结果一致。 | 静态定位：本批 diff 不含 `app/git/**`、`winc-editor/src/git/**`、`winc-core/src/diff/**`。 |
+| F15–F17 | F17 不变；F15、F16 无 diff。 | 同上。 |
+
+其余 230 条 `winc-app`／`winc-i18n` 提交受 E02 结构缺口阻塞，数据与方案见 `research/winc-app-port-block.md` 与 `merge-report.md` 第 7 节。
