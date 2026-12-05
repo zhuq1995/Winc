@@ -195,12 +195,11 @@ impl App {
 
     /// 关闭窗口，不再询问是否关闭；关掉前确认后走到这里。macOS 的临时窗口关闭标签，其余情况
     /// 等价于退出（[`App::request_close_window`] 在这些平台上直接退出）。
+    ///
+    /// fork：进程只有一个系统窗口，它就是最后一个窗口；关掉它时是否结束终端里的程序按
+    /// [`App::request_quit`] 的流程询问。
     fn close_window_confirmed(&mut self) {
-        if self.link.shared.others() {
-            if !self.confirm_terminal_quit(CloseRequest::CloseWindow) {
-                self.request_close(CloseRequest::CloseWindow);
-            }
-        } else if self.last_window_quits() {
+        if self.last_window_quits() {
             self.request_quit();
         } else {
             self.request_close(CloseRequest::CloseWindow);

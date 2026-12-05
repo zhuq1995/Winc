@@ -224,8 +224,6 @@ pub struct Shared {
     /// 各窗口已打开文档的路径（各窗口文档记录的写法，见 `Editor::document_path`）；每处理完
     /// 一个事件刷新一次。
     documents: RefCell<Vec<(WindowKey, PathBuf)>>,
-    /// 窗口的个数（含关着、等着从程序坞叫回来的窗口）。
-    count: Cell<usize>,
     /// 普通 macOS 会话关闭系统窗口时在内存中保留项目。
     #[cfg(target_os = "macos")]
     pub(crate) keep_projects_on_close: bool,
@@ -355,9 +353,9 @@ impl Shared {
         found.map(|(key, _)| *key)
     }
 
-    /// 除 `except` 以外是否有窗口打开了 `path`；按各窗口文档记录的路径逐字比较，不访问磁盘。
+    /// 除 `except` 以外是否有别的项目打开了 `path`；按各项目文档记录的路径逐字比较，不访问磁盘。
     ///
-    /// 耗时与各窗口打开的文档数成正比。
+    /// 耗时与各项目打开的文档数成正比。
     pub fn opened_elsewhere(&self, path: &Path, except: Option<WindowKey>) -> bool {
         let documents = self.documents.borrow();
         documents
@@ -365,10 +363,6 @@ impl Shared {
             .any(|(key, open)| Some(*key) != except && open == path)
     }
 
-    /// 是否还有别的窗口。
-    pub fn others(&self) -> bool {
-        self.count.get() > 1
-    }
     /// 侧栏中的项目列表。
     pub fn projects(&self) -> std::cell::Ref<'_, Vec<Project>> {
         self.projects.borrow()
@@ -852,11 +846,10 @@ impl Winc {
         }
     }
 
-    /// 刷新共用的状态里各窗口的目录、已打开文档的路径和窗口个数。
+    /// 刷新共用的状态里各窗口的目录、已打开文档的路径和持有着系统窗口的项目。
     ///
     /// 每个事件之后都调用（包括鼠标移动），目录没变时不重建列表。
     fn refresh_shared(&mut self) {
-        self.shared.count.set(self.windows.len());
         let windows =
             || (self.windows.iter()).filter_map(|slot| Some((slot.key, slot.app.system_window()?)));
         let same = {

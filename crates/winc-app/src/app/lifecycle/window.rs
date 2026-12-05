@@ -243,19 +243,17 @@ impl App {
     /// 隐藏窗口（macOS 上关闭窗口时）：应用留在程序坞中，点击图标时由 [`App::show_window`]
     /// 重新显示。
     ///
-    /// 全屏的窗口不直接隐藏，否则留下黑色的全屏空间：还有别的窗口时它随后被关掉，由系统退出
-    /// 全屏；否则先退出全屏，完成后再隐藏（[`App::finish_hiding`]）。
+    /// 全屏的窗口不直接隐藏，否则留下黑色的全屏空间：先退出全屏，完成后再隐藏
+    /// （[`App::finish_hiding`]）。fork：进程只有一个系统窗口，没有随后被关掉的其他窗口。
     #[cfg(target_os = "macos")]
     pub(super) fn hide_window(&mut self) {
         self.window.hidden = true;
         #[cfg(target_os = "macos")]
         if let Some(window) = (self.window.handle.as_ref()).filter(|w| w.fullscreen().is_some())
-            && (self.link.shared.others() || self.link.traffic_lights.is_some())
+            && self.link.traffic_lights.is_some()
         {
-            if !self.link.shared.others() {
-                window.set_fullscreen(None);
-                self.window.hide_after_fullscreen = true;
-            }
+            window.set_fullscreen(None);
+            self.window.hide_after_fullscreen = true;
             return;
         }
         self.blur_terminal_tab();
