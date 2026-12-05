@@ -27,7 +27,7 @@
 | F08 | 项目现场、备份恢复、独立进程与真正空项目复用 | `crates/winc-app/src/app/workspace/session.rs` |
 | F09 | UI 与命令行共享真实 Git 索引，提交取索引 | `crates/winc-app/src/app/git/commit/staging.rs` |
 | F10 | 暂存区默认关闭、两组视图、行尾 ＋／− 与设置开关 | `crates/winc-app/src/app/settings.rs` |
-| F11 | 块与行暂存、历史差异隔离、路径与符号链接边界 | `crates/winc-core/src/diff/staging.rs` |
+| F11 | 块与行暂存、历史差异隔离、路径分批与符号链接整文件处理 | `crates/winc-core/src/diff/staging.rs` |
 | F12 | 暂存队列、暂存区文本读取、提交互斥与根目录生命周期 | `crates/winc-app/src/app/git/commit/staging.rs` |
 | F13 | 分支菜单复制分支名，含当前分支 | `crates/winc-app/src/app/git/branch.rs` |
 | F14 | 位置菜单复制工作树名 | `crates/winc-app/src/app/input/context_menu/run.rs` |

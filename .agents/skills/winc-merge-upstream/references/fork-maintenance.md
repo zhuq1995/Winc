@@ -25,7 +25,7 @@
 
 | 领域 | 当前取舍 |
 | --- | --- |
-| Git 暂存 | 上游 `winc-core/src/diff/staging.rs` 与应用 `app/git/commit/staging.rs`；块/行保留 Include/IncludeLine，文件行保留 StageFile；四处默认开启 |
+| Git 暂存 | 上游 `winc-core/src/diff/staging.rs` 与应用 `app/git/commit/staging.rs`；块/行保留 Include/IncludeLine，文件行保留 StageFile；暂存区默认关闭（`== Some(true)` 判定），提交按 `CommitScope` 取索引或 `--all` |
 | `Git::stage` | `crates/winc-editor/src/git.rs` 单一实现，返回 `Result<String, String>` |
 | 命中区域与状态分组 | 采用上游分组；项目的 projects_hits/projects_close/projects_keys 与上游每帧 hits 分别核对 |
 | 关闭状态 | deferred_close 为推迟请求，closing.confirming 为终端确认；分别保存与消费 |
