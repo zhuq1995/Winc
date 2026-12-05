@@ -6,6 +6,7 @@
 - `mirror` 只跟踪上游 main，是只读基线；`dev` 为集成线。私有开发在 `feat/*`，完成后 `git merge --no-ff` 回 dev，分支生命周期控制在一周内。
 - 禁止对 dev rebase、force push。修改前核对本地领先提交，推送范围按授权确定。
 - `main` 的常规更新默认按功能移植：从 dev 建 `feat/upstream-<版本>-port`，逐条取不触碰自有功能的提交，检查通过后 `--no-ff` 回 dev。开发线的 `merge/upstream-dev` 试验分支与整仓 `merge/upstream-*` 只在报告证明冲突文件不承载自有功能且用户批准时使用。
+- 上游改动写在结构与 fork 差异过大的文件上、逐文件应用率低时，改为基线迁移：从目标提交建 `feat/upstream-base`，先恢复仓库级差异（工具文件、E 登记的删除项、README），再按功能清单重做 F01–F21，全部回归后 `--no-ff` 回 dev。v0.2.441 的做法记录在 `.trellis/tasks/12-05-upstream-base-migration/`。
 - 合并前应用工作区干净，已有改动先按归属提交；冲突在 dev 或该轮试验分支上解决一次。
 
 ## 工具文件版本管理
@@ -29,10 +30,10 @@
 | `Git::stage` | `crates/winc-editor/src/git.rs` 单一实现，返回 `Result<String, String>` |
 | 命中区域与状态分组 | 采用上游分组；项目的 projects_hits/projects_close/projects_keys 与上游每帧 hits 分别核对 |
 | 关闭状态 | deferred_close 为推迟请求，closing.confirming 为终端确认；分别保存与消费 |
-| 窗口层 | WindowKey/Request/Slot 保留；App.pointer、App.window、App.frame、App.link 按当前结构承载项目交接 |
+| 窗口层 | 上游 `Winc`/`Slot`/`WindowKey`；fork 的 `Project`、`Shared.projects`、`Request::{NewWindow, NewWindowFile, MoveProject, CloseProject}` 与 `Shell`/`ShellState` 交接（`app/lifecycle/window.rs`）；`App.pointer`、`App.window`、`App.frame`、`App.link` 按当前结构承载项目交接 |
 | 格式化结果 | 保留文档 id 与 job 匹配以及保存审批 save_id，检查三条结果消费路径 |
 
-上游重写窗口生命周期时，Shell 交接需要重新推导。依赖上游窗口结构的提交默认不取，留在报告中列为暂缓；迁移窗口层属于独立设计任务，由用户先决定，迁移未完成时那部分上游功能不进入结果树。结果树中自有功能缺失时保持分支，不合成到 dev。
+上游重写窗口生命周期时，Shell 交接按 `.trellis/spec/backend/window-projects.md` 重新推导。fork 自 v0.2.441 起采用上游的 `Winc`/`Slot` 承载结构，依赖多个系统窗口的上游功能（标签移到新窗口、拖到其他窗口，E10）默认不取。结果树中自有功能缺失时保持分支，不合成到 dev。
 
 ## 验收与提交
 
