@@ -12,7 +12,7 @@
   "assignee": "zhuq",
   "createdAt": "2026-12-05",
   "completedAt": null,
-  "branch": null,
+  "branch": "feat/upstream-base",
   "base_branch": "dev",
   "worktree_path": null,
   "commit": null,
