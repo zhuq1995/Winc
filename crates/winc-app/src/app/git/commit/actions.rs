@@ -591,14 +591,24 @@ impl App {
     pub(in crate::app) fn save_dirty_documents(&mut self, paths: &[PathBuf]) -> bool {
         for path in paths {
             let canonical = self.editor.document_path(path);
-            let dirty = self
+            let Some(id) = self
                 .editor
                 .documents
                 .iter()
                 .find(|d| d.path.as_deref() == Some(canonical.as_path()) && d.is_dirty())
-                .map(|d| d.id);
-            if let Some(id) = dirty
-                && !self.write_document(id, None, true)
+                .map(|d| d.id)
+            else {
+                continue;
+            };
+            // 保存前格式化还没结束的文档等它结束：提交用的是磁盘上的内容，保存的是格式化之后
+            // 的文本（F15）。
+            let formatting = self.format.saving_document(id);
+            if formatting && !self.wait_for_save_format(id) {
+                self.flash(t!("workspace-status-formatting"));
+                return false;
+            }
+            if self.editor.document(id).is_some_and(|d| d.is_dirty())
+                && (formatting || !self.write_document(id, None, true))
             {
                 return false;
             }

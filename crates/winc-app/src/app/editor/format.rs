@@ -132,19 +132,11 @@ impl FormatState {
     }
 
     /// 判断此文档是否在等待保存前格式化。
-    #[allow(
-        dead_code,
-        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
-    )]
     pub(in crate::app) fn saving_document(&self, id: DocumentId) -> bool {
         self.saving.contains_key(&id)
     }
 
     /// 是否有文档正在格式化后再保存（保存、关闭请求要等它结束）。
-    #[allow(
-        dead_code,
-        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
-    )]
     pub(in crate::app) fn save_pending(&self) -> bool {
         !self.saving.is_empty()
     }
@@ -728,10 +720,7 @@ impl App {
             self.formatting_done(id, job, result);
         }
     }
-    #[allow(
-        dead_code,
-        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
-    )]
+
     /// 等待指定文档的保存前格式化。工具授权仍由界面处理。
     pub(in crate::app) fn wait_for_save_format(&mut self, id: DocumentId) -> bool {
         while self.format.saving_document(id) {
