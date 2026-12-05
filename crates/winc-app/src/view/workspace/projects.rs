@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::layout::{PROJECT_GAP, PROJECT_PAD, PROJECT_ROW, projects_max_scroll, scroll_to_show};
+use cpui_render::Font;
 
 /// 条目内容与卡片边缘的间距（逻辑像素）。
 const PAD: f32 = 8.0;
@@ -18,8 +19,8 @@ pub(in crate::view) fn draw_projects(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
 
-    let p = app.palette;
-    frame.rect_clipped(area, p.sidebar_bg, RADIUS_CARD, area);
+    let p = &app.palette;
+    frame.rect_clipped(area, RADIUS_CARD, p.sidebar_bg, area);
     let clip = area;
 
     let projects = app.link.shared.projects();
@@ -56,7 +57,7 @@ pub(in crate::view) fn draw_projects(app: &mut App, frame: &mut Frame<'_>) {
         );
         if current || hovered {
             let fill = if current { p.selected } else { p.hover };
-            frame.rect_clipped(row, fill, RADIUS_ROW, clip);
+            frame.rect_clipped(row, RADIUS_ROW, fill, clip);
         }
 
         // 名称前的方块：项目名的前两个字母（没有名字时是「W」），颜色按项目名分配。
@@ -66,8 +67,8 @@ pub(in crate::view) fn draw_projects(app: &mut App, frame: &mut Frame<'_>) {
             .unwrap_or_else(|| t!("workspace-projects-start-page").to_owned());
         let badge = p.project_badge(&name, 0);
         let badge_rect = Rect::new(row.x + PAD, row.y + (PROJECT_ROW - 18.0) / 2.0, 18.0, 18.0);
-        frame.rect_clipped(badge_rect, badge.background, 4.0, clip);
-        let w = frame.measure(FontKind::Ui, app.fonts.ui_small, &badge.initials);
+        frame.rect_clipped(badge_rect, 4.0, badge.background, clip);
+        let w = frame.measure(Font::ui(app.fonts.ui_small), &badge.initials);
         label(
             frame,
             app,
@@ -102,7 +103,7 @@ pub(in crate::view) fn draw_projects(app: &mut App, frame: &mut Frame<'_>) {
                 6.0,
                 6.0,
             );
-            frame.rect_clipped(dot, p.modified_dot, 3.0, clip);
+            frame.rect_clipped(dot, 3.0, p.modified_dot, clip);
         }
         if hovered {
             let close = Rect::new(
@@ -141,6 +142,6 @@ pub(in crate::view) fn draw_projects(app: &mut App, frame: &mut Frame<'_>) {
             + gap as f32 * (PROJECT_ROW + PROJECT_GAP)
             - PROJECT_GAP / 2.0;
         let line = Rect::new(area.x + PAD / 2.0, y, (area.w - PAD).max(0.0), 2.0);
-        frame.rect_clipped(line, p.accent, 1.0, area);
+        frame.rect_clipped(line, 1.0, p.accent, area);
     }
 }

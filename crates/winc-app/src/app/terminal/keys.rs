@@ -1,6 +1,7 @@
 //! 键盘和剪贴板：按键编码、输入法提交的文字、粘贴、复制、全选，滚动和滚动条。
 
 use super::*;
+use winc_config::TerminalRightClick;
 use winit::keyboard::PhysicalKey;
 
 impl App {
@@ -35,17 +36,22 @@ impl App {
 
     /// 粘贴到终端（括号粘贴见 [`input::paste`]）。
     ///
-    /// 程序没有开启括号粘贴、要粘贴的文字不止一行时先确认（[`input::paste_needs_confirm`]）：
-    /// 弹出确认框（macOS 上是系统的，其他平台画在窗口里）。
+    /// 程序没有开启括号粘贴、要粘贴的文字不止一行时先弹出确认框（[`input::paste_needs_confirm`]）。
     ///
-    /// 剪贴板中没有文字（如只有图片）时按空文字粘贴：程序开启了括号粘贴时收到一次空的括号
-    /// 粘贴，可据此自行读取剪贴板中的图片；未开启时不发送任何内容。
+    /// 剪贴板中没有文字（如只有图片）时按空文字粘贴，只有开启了括号粘贴的程序收到一次空的粘贴。
+    /// 例外是远端的标签先传复制的文件和图片、再粘贴那里的路径（[`App::upload_paste`]），以及
+    /// Windows 上本机的标签把图片存为文件后粘贴其路径（[`App::paste_image_file`]）。
     pub(in crate::app) fn terminal_paste(&mut self) {
         let text = self.clipboard_text().unwrap_or_default();
-        let Some(tab) = self.terminal.tab().map(|t| (t.id, t.modes)) else {
+        let Some(tab) = self.terminal.tab().map(|t| (t.id, t.modes, t.cwd.clone())) else {
             return;
         };
-        let (id, modes) = tab;
+        let (id, modes, cwd) = tab;
+        if self.upload_paste(id, &cwd, text.is_empty())
+            || self.paste_image_file(id, &cwd, text.is_empty())
+        {
+            return;
+        }
         if input::paste_needs_confirm(&text, modes) {
             let message = t!("terminal-paste-confirm", count = text.lines().count());
             if self.window.handle.is_some() {
@@ -70,26 +76,52 @@ impl App {
         self.terminal_input(bytes);
     }
 
-    /// 复制选区（⌘C）。
+    /// 复制选区；`clear` 为真时复制后清除选区。
     ///
     /// 没有选区时什么也不做；选区里有还没取回的历史行时先要，回来再复制。
-    pub(in crate::app) fn terminal_copy(&mut self) {
+    pub(in crate::app) fn terminal_copy(&mut self, clear: bool) {
         let t = &mut self.terminal;
-        let Some(tab) = t.tabs.get(t.active) else {
+        let Some(tab) = t.tabs.get_mut(t.active) else {
             return;
         };
         match tab.selected_text() {
             Ok(Some(text)) => {
+                if clear {
+                    tab.selection = None;
+                }
                 self.set_clipboard(text, false);
                 self.flash(winc_i18n::t!("terminal-selection-copied"));
             }
             Ok(None) => {}
             Err(range) => {
                 let id = tab.id;
+                tab.clear_after_copy |= clear;
                 if !t.waiting(id, Request::Copy) {
                     t.request(id, range, Request::Copy);
                 }
             }
+        }
+        self.request_redraw();
+    }
+
+    /// 右键单击终端是否复制或粘贴、而不弹出菜单：设置为「复制或粘贴」且没有按住 `⌥`（Alt）。
+    pub(in crate::app) fn terminal_right_click_edits(&self) -> bool {
+        self.config.terminal_right_click == Some(TerminalRightClick::CopyOrPaste)
+            && !self.pointer.modifiers.alt_key()
+    }
+
+    /// 右键单击终端（设置为「复制或粘贴」时）：有所选内容时复制并取消选择，否则粘贴。
+    ///
+    /// 开启了选中时复制（`terminal.copyOnSelect`）时，所选内容已经复制过，直接粘贴。
+    pub(in crate::app) fn terminal_right_click(&mut self) {
+        let selected = self
+            .terminal
+            .tab()
+            .is_some_and(|t| t.selection_range().is_some());
+        if selected && self.config.terminal_copy_on_select != Some(true) {
+            self.terminal_copy(true);
+        } else {
+            self.terminal_paste();
         }
     }
 
@@ -120,7 +152,7 @@ impl App {
     pub(crate) fn terminal_scrollbar(&self) -> Option<(Rect, f32, f32)> {
         let tab = self.terminal.tab()?;
         let lh = self.fonts.terminal_line_height;
-        let card = self.layout.terminal;
+        let card = self.terminal_content_card();
         let view = self.terminal_view();
         let track = Rect::new(view.x, view.y, card.right() - view.x, view.h);
         let (position, limit) = tab.scroll_position();
@@ -193,9 +225,11 @@ impl App {
             }
             return;
         }
-        // ⇧PageUp、⇧PageDown 翻回滚缓冲（备用屏上没有回滚缓冲，交给程序）。
+        // Shift+PageUp/PageDown 翻回滚缓冲；备用屏上没有回滚缓冲，交给程序。
         let page = tab.grid_rows().saturating_sub(1).max(1) as isize;
-        if self.pointer.modifiers.shift_key() && !tab.modes.has(Modes::ALT_SCREEN) {
+        if self.pointer.modifiers == winit::keyboard::ModifiersState::SHIFT
+            && self.terminal_scroll_keys()
+        {
             match event.logical_key {
                 Key::Named(NamedKey::PageUp) => return self.scroll_terminal(page),
                 Key::Named(NamedKey::PageDown) => return self.scroll_terminal(-page),
@@ -203,6 +237,12 @@ impl App {
             }
         }
         let (modes, keyboard) = (tab.modes, tab.keyboard);
+        let ctrl_v = self.pointer.modifiers == winit::keyboard::ModifiersState::CONTROL
+            && matches!(event.key_without_modifiers(), Key::Character(c)
+                if c.chars().next().is_some_and(|c| latin(c, event.physical_key) == 'v'));
+        if ctrl_v && self.ctrl_v_uploads() {
+            return;
+        }
         if let Some(bytes) = self.encode_terminal_key(event, modes, keyboard) {
             // 输入文字时清除选区，否则 ⌘C 会复制旧内容；方向键和快捷键保留选区。
             let mods = self.terminal_mods();
@@ -217,6 +257,28 @@ impl App {
             }
             self.terminal_input(bytes);
         }
+    }
+
+    /// 在正在看的标签里按了 ⌃V：标签在远端主机上、本机剪贴板里有复制的文件或只有图片时，传到
+    /// 那台主机再粘贴路径（见 [`App::upload_paste`]），返回 `true`，不再把 ⌃V 发给程序。
+    ///
+    /// 用 ⌃V 粘贴图片的程序读的是远端的剪贴板，按了也读不到本机的截图；这里让这个习惯的键仍然
+    /// 可用。只在有程序运行（[`TermTab::busy`]）、在主屏上、开启了括号粘贴时这样做：shell 的
+    /// 提示符下 ⌃V 是逐字输入下一个键，备用屏上的 vim 是列选择，这些时候仍然发给程序。
+    pub(in crate::app) fn ctrl_v_uploads(&mut self) -> bool {
+        let Some(tab) = self.terminal.tab() else {
+            return false;
+        };
+        let (id, cwd, modes) = (tab.id, tab.cwd.clone(), tab.modes);
+        let ready = tab.busy().is_some()
+            && modes.has(Modes::BRACKETED_PASTE)
+            && !modes.has(Modes::ALT_SCREEN)
+            && winc_backend::is_remote(&bytes_path(&cwd));
+        if !ready {
+            return false;
+        }
+        let empty = self.clipboard_text().is_none_or(|text| text.is_empty());
+        self.upload_paste(id, &cwd, empty)
     }
 
     /// 返回编码终端按键和鼠标上报时使用的修饰键。
@@ -249,17 +311,19 @@ impl App {
         let option = m.alt_key();
         let mods = self.terminal_mods();
 
-        // macOS 上文本框的按键约定：⌘← ⌘→ 到行首行尾，⌘⌫ 删到行首，⌥← ⌥→ 按词移动。
+        // 文本框的按键约定只用于主屏上的行编辑：⌘← ⌘→ 到行首行尾，⌘⌫ 删到行首，⌥← ⌥→ 按词
+        // 移动。备用屏上的程序和启用了键盘协议的程序自行解释这些键，按修饰键原样编码。
+        let editing = !modes.has(Modes::ALT_SCREEN) && keyboard == 0;
         // 其余带 ⌘ 的组合不是快捷键就不发。
         if cfg!(target_os = "macos") && m.super_key() {
             return match &event.logical_key {
-                Key::Named(NamedKey::ArrowLeft) => Some(vec![0x01]),
-                Key::Named(NamedKey::ArrowRight) => Some(vec![0x05]),
-                Key::Named(NamedKey::Backspace) => Some(vec![0x15]),
+                Key::Named(NamedKey::ArrowLeft) if editing => Some(vec![0x01]),
+                Key::Named(NamedKey::ArrowRight) if editing => Some(vec![0x05]),
+                Key::Named(NamedKey::Backspace) if editing => Some(vec![0x15]),
                 _ => None,
             };
         }
-        if option && !mods.ctrl {
+        if option && !mods.ctrl && editing {
             match &event.logical_key {
                 Key::Named(NamedKey::ArrowLeft) => return Some(b"\x1bb".to_vec()),
                 Key::Named(NamedKey::ArrowRight) => return Some(b"\x1bf".to_vec()),
@@ -307,7 +371,12 @@ impl App {
                     return None;
                 };
                 let c = latin(base.chars().next()?, event.physical_key);
-                let c = if mods.shift { shifted(c) } else { c };
+                // 键盘协议要求发送未加 ⇧ 的键码，⇧ 记在修饰位里。
+                let c = if mods.shift && keyboard == 0 {
+                    shifted(c)
+                } else {
+                    c
+                };
                 TermKey::Char(c)
             }
             _ => {

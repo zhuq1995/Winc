@@ -1,27 +1,31 @@
 //! 在文件中解决合并冲突：每段冲突可分别采用当前、采用对方、保留两者，或打开并排对比。
 //!
-//! 含冲突标记的文件在编辑区打开时，每段冲突的当前一侧以蓝色、对方以绿色、共同祖先以灰色为底色，
-//! `<<<<<<<` 标记行上有四个按钮。采用一侧是一次普通的编辑，可以用 `⌘Z` 撤销；右上角的卡片显示
-//! 剩余的冲突数，提供上一处、下一处和全部采用一侧，全部解决后变为「标记为已解决」（`git add`）。
+//! 含冲突标记的文件在编辑区打开时，每段冲突按当前、对方、共同祖先三种底色区分，
+//! `<<<<<<<` 标记行上有四个按钮。采用一侧是一次普通的编辑，可以用 `⌘Z` 撤销；右上角的卡片显示剩余的
+//! 冲突数，提供上一处、下一处和全部采用一侧，全部解决后变为「标记为已解决」（`git add`）。
 //!
-//! 卡片上的「三栏合并」在文件两侧显示当前与对方的完整版本：中间仍是可编辑的文档，光标不在其中的
-//! 冲突折叠为一行；两侧只读并随中间滚动，连接带上有采用该侧的按钮，底部为整个文件的操作。
-//! 绘制由 `view/git/merge.rs` 完成，可点击的区域在绘制时记入 `merge.hits`。
+//! 卡片上的「三栏合并」在文件两侧显示当前与对方的完整版本：中间仍是可编辑的文档，光标不在其中的冲突
+//! 折叠为一行；两侧只读并随中间滚动，连接带上有采用该侧的按钮，底部为整个文件的操作。
+//!
+//! 命令行要求的三路合并（`winc -m`）在同一个界面中解决，见 [`external`]。
+
+mod external;
 
 use crate::app::scroll::set_scroll_line;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use cpui_render::Rect;
 use winc_core::Lines;
 use winc_editor::diff_view::{DiffSide, DiffView};
 use winc_editor::git::Change;
 use winc_editor::git::merge::{self, Conflict, Pick, SideAlign};
 use winc_editor::{Document, DocumentId};
 use winc_i18n::t;
-use winc_render::Rect;
 
 use super::changes::replace_lines;
+use crate::app::NoticeKind;
 use crate::app::{App, UserEvent};
 
 /// 三栏合并的标题行高度（逻辑像素），等于差异视图的标题栏高度。
@@ -46,7 +50,7 @@ pub enum MergeTarget {
     Next,
     /// 所有冲突都按某一侧解决。
     All(Pick),
-    /// 冲突全部解决后运行 `git add`，标记为已解决。
+    /// 冲突全部解决后运行 `git add`，标记为已解决；命令行要求的三路合并则保存并关闭标签。
     MarkResolved,
     /// 打开或关闭三栏合并。
     ThreePane,
@@ -117,6 +121,22 @@ pub(crate) struct MergeState {
     loaded: Option<(Sender<SidesLoaded>, Receiver<SidesLoaded>)>,
     /// 后台计算对齐的结果。
     aligned: Option<(Sender<SidesAligned>, Receiver<SidesAligned>)>,
+    /// 命令行要求的三路合并，按开始的顺序排列。
+    external: Vec<external::External>,
+    /// 后台合并三个版本的结果。
+    merged: Option<(Sender<external::Merged>, Receiver<external::Merged>)>,
+}
+
+impl MergeState {
+    /// 两侧、色带和底栏的位置，随当前标签放置。
+    pub(crate) fn geometry(&self) -> ([Rect; 2], [Rect; 2], Rect) {
+        (self.pane_rects, self.ribbons, self.footer)
+    }
+
+    /// 换回 [`Self::geometry`] 记下的位置。
+    pub(crate) fn set_geometry(&mut self, (panes, ribbons, footer): ([Rect; 2], [Rect; 2], Rect)) {
+        (self.pane_rects, self.ribbons, self.footer) = (panes, ribbons, footer);
+    }
 }
 
 impl App {
@@ -124,10 +144,10 @@ impl App {
     ///
     /// Git 模块关闭、标签不显示文本或文档为大文件时没有冲突。
     pub(crate) fn conflicts(&mut self, index: usize) -> Arc<Vec<Conflict>> {
-        let enabled = self.git_enabled();
         let Some(doc) = self.editor.documents.get(index) else {
             return Arc::default();
         };
+        let enabled = self.git_enabled() || self.external_merge(doc.id).is_some();
         let key = (doc.id, doc.revision);
         if let Some((id, revision, found)) = &self.git.merge.cache
             && (*id, *revision) == key
@@ -142,16 +162,25 @@ impl App {
         found
     }
 
-    /// 当前文件在仓库状态中是否仍标记为冲突（冲突标记已全部移除，但尚未 `git add`）。
+    /// 当前文件在仓库状态中是否仍标记为冲突（冲突标记已全部移除，但尚未 `git add`）；命令行要求
+    /// 的三路合并在完成之前同样算作未合并。
     pub(crate) fn active_unmerged(&self) -> bool {
+        if self.active_external_merge() {
+            return true;
+        }
         let Some(path) = self.editor.active().and_then(|d| d.path.as_deref()) else {
             return false;
         };
         self.git.status.as_ref().is_some_and(|s| {
             s.entries.iter().any(|e| {
-                e.shown() == Change::Conflicted && winc_editor::canonical_path(&e.path) == path
+                e.shown() == Change::Conflicted && self.editor.document_path(&e.path) == path
             })
         })
+    }
+
+    /// 当前标签是否为命令行要求的三路合并的结果。
+    pub(crate) fn active_external_merge(&self) -> bool {
+        (self.editor.active()).is_some_and(|doc| self.external_merge(doc.id).is_some())
     }
 
     /// 处理对 `target` 的点击。
@@ -186,6 +215,9 @@ impl App {
             return;
         };
         let (id, path) = (doc.id, doc.path.clone());
+        if let Some(path) = path.clone().filter(|_| self.external_merge(id).is_some()) {
+            return self.load_external_sides(id, path);
+        }
         let (Some(path), Some(root)) = (path, self.git.root.clone()) else {
             return;
         };
@@ -204,8 +236,9 @@ impl App {
         });
     }
 
-    /// 接收后台读取的两侧与计算完成的对齐。
+    /// 接收后台读取的两侧、计算完成的对齐，以及命令行要求的三路合并的结果。
     pub(in crate::app) fn poll_merge_sides(&mut self) {
+        self.take_merged();
         let finished: Vec<SidesAligned> = (self.git.merge.aligned.as_ref())
             .map(|(_, results)| results.try_iter().collect())
             .unwrap_or_default();
@@ -237,7 +270,7 @@ impl App {
     fn open_merge_panes(&mut self, loaded: SidesLoaded) {
         let sides = match loaded.sides {
             Ok(sides) => sides,
-            Err(reason) => return self.notify(reason),
+            Err(reason) => return self.notify(NoticeKind::Error, reason),
         };
         let Some(doc) = self.editor.document(loaded.doc) else {
             return;
@@ -248,7 +281,10 @@ impl App {
         let text = |bytes: Option<Vec<u8>>| String::from_utf8(bytes.unwrap_or_default());
         let (Ok(ours), Ok(theirs)) = (text(ours), text(theirs)) else {
             let name = winc_editor::display_name(&loaded.path);
-            return self.notify(t!("git-merge-panes-not-utf8", name = name));
+            return self.notify(
+                NoticeKind::Error,
+                t!("git-merge-panes-not-utf8", name = name),
+            );
         };
         let [ours_title, theirs_title] = labels;
         self.git.merge.panes = Some(MergePanes {
@@ -514,7 +550,9 @@ impl App {
             return;
         }
         let left = self.conflicts(index).len();
+        let external = self.active_external_merge();
         self.flash(match (left, pick) {
+            (0, _) if external => t!("git-merge-ready").to_owned(),
             (0, _) => t!("git-merge-all-resolved").to_owned(),
             (n, Pick::Ours) => t!("git-merge-picked-current", count = n),
             (n, Pick::Theirs) => t!("git-merge-picked-incoming", count = n),
@@ -665,7 +703,8 @@ impl App {
         }
     }
 
-    /// 在冲突全部解决后保存文件，再运行 `git add` 将其标记为已解决。
+    /// 在冲突全部解决后保存文件，再运行 `git add` 将其标记为已解决；命令行要求的三路合并则保存
+    /// 并关闭标签。
     fn mark_resolved(&mut self) {
         let Some(index) = self.editor.active else {
             return;
@@ -676,6 +715,9 @@ impl App {
         }
         let doc = &self.editor.documents[index];
         let (id, dirty) = (doc.id, doc.is_dirty());
+        if self.external_merge(id).is_some() {
+            return self.complete_external_merge(id);
+        }
         let Some(path) = doc.path.clone() else {
             return;
         };
@@ -685,10 +727,7 @@ impl App {
         let name = winc_editor::display_name(&path).into_owned();
         self.git_operate(
             t!("git-op-mark-resolved", name = name.as_str()),
-            move |git, root| {
-                // 整文件暂存走 `:(literal)` 路径：文件名里的通配符不影响其他文件。
-                git.stage(root, std::slice::from_ref(&path))
-            },
+            move |git, root| git.stage(root, &[path]),
         );
     }
 }

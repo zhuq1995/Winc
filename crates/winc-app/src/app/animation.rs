@@ -42,8 +42,14 @@ const REVEAL_FROM: f32 = 0.7;
 pub(super) const DETAILS_FADE: Duration = Duration::from_millis(120);
 /// Markdown 预览的标题列表展开的时长，取 [`TREE_ANIMATION`]。
 ///
-/// 展开时卡片淡入，横线从指示条滑到各行。
+/// 展开时卡片从指示条处展开并淡入，横线从指示条移到各行；收起时相反，时长相同。
 pub(super) const TOC_FADE: Duration = TREE_ANIMATION;
+/// 鼠标进入、离开 Markdown 预览的标题指示条时指示条加深、变淡的时长，取 [`DETAILS_FADE`]：
+/// 只改变颜色深浅，短于展开标题列表的动画。
+pub(super) const TOC_GLOW: Duration = DETAILS_FADE;
+/// 提交历史的详情卡片换到另一个提交时滑动的时长，取 [`DETAILS_FADE`]：卡片跟随鼠标所在的行，
+/// 短于展开类的动画，连续移过几行时不落后于鼠标。
+pub(super) const HISTORY_CARD_SLIDE: Duration = DETAILS_FADE;
 /// Markdown 预览的标题列表钉住、取消钉住的过渡时长，取 [`TREE_ANIMATION`]。
 ///
 /// 列表在指示条处与正文左侧之间滑动，卡片的底色和边框随之淡出、淡入。
@@ -62,10 +68,20 @@ pub(super) const SWITCH_SLIDE: Duration = TAB_SLIDE;
 pub(super) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 位置浮窗消失的动画时长（取自调参）：短于 [`POPUP_IN`]，浮窗在原位置淡出。
 pub(super) const POPUP_OUT: Duration = Duration::from_millis(110);
+/// 拖动预览中的块时浮层抬起（阴影加深、上移）的时长（取自调参）：短于 [`TREE_ANIMATION`]，
+/// 按下后浮层立即与原位置分开，不推迟拖动的反馈。
+pub(crate) const BLOCK_LIFT: Duration = Duration::from_millis(120);
+/// 拖动放下后各块、各列表项滑到新位置的时长（取自调参）：长于 [`MARKDOWN_MOTION`]，
+/// 移动距离可达数屏，过短时难以分辨被移动的内容去了哪里。
+pub(crate) const DROP_SLIDE: Duration = Duration::from_millis(200);
 /// 可编辑的预览重排后各块滑到新位置、新显示的标记淡入的时长，取 [`TREE_ANIMATION`]。
 pub(crate) const MARKDOWN_MOTION: Duration = TREE_ANIMATION;
 /// PDF 预览与图片预览缩放、PDF 缩略图栏滑入滑出的时长，取 [`TREE_ANIMATION`]。
 pub(crate) const PDF_MOTION: Duration = TREE_ANIMATION;
+/// LaTeX 预览右上角编译状态随文字变宽、变窄的时长，取 [`TREE_ANIMATION`]。
+pub(crate) const LATEX_STATUS_MOTION: Duration = TREE_ANIMATION;
+/// 对话框主按钮随文字（例如连接的进度）变宽、变窄的时长，取 [`TREE_ANIMATION`]。
+pub(crate) const CONFIRM_MOTION: Duration = TREE_ANIMATION;
 /// 设置浮层出现的时长（取自调参）：卡片面积远大于小浮窗，时长相应加长。
 pub(super) const DIALOG_IN: Duration = Duration::from_millis(220);
 /// 设置浮层消失的时长（取自调参），短于 [`DIALOG_IN`]。
@@ -94,17 +110,17 @@ pub struct CardFx {
     /// 出现（`true`）或消失的动画；不在动画中时为 `None`。
     pub motion: Option<(bool, Clock)>,
     /// 最近一帧绘制的卡片（位置为逻辑像素，不含阴影），用于关闭后的淡出。
-    pub shot: Option<(winc_render::Rect, winc_render::Snapshot)>,
+    pub shot: Option<(cpui_render::Rect, cpui_render::Capture)>,
     /// 淡入途中存放卡片下方内容（连同阴影）的缓冲，每帧复用；淡入结束后释放。
-    pub base: Option<winc_render::Snapshot>,
+    pub base: Option<cpui_render::Capture>,
     /// 卡片开着换了一页（见 [`App::turn_card`]）时，换页之前的画面及其淡出的时钟；保留到新
     /// 的一页淡入结束。
-    pub turning: Option<(Clock, winc_render::Rect, winc_render::Snapshot)>,
+    pub turning: Option<(Clock, cpui_render::Rect, cpui_render::Capture)>,
 }
 
 impl CardFx {
     /// 卡片已关闭且正在淡出时，返回动画时钟、卡片位置和最后一帧的卡片画面。
-    pub fn closing(&self) -> Option<(Clock, winc_render::Rect, &winc_render::Snapshot)> {
+    pub fn closing(&self) -> Option<(Clock, cpui_render::Rect, &cpui_render::Capture)> {
         match (self.motion, &self.shot) {
             (Some((false, clock)), Some((rect, shot))) if !self.shown => Some((clock, *rect, shot)),
             _ => None,
@@ -138,6 +154,8 @@ pub enum Card {
     Dialog,
     /// 窗口内绘制的提示框（平台没有系统提示框时使用）。
     Alert,
+    /// 在文件中查找的对话框。
+    Search,
 }
 
 impl Card {
@@ -145,9 +163,14 @@ impl Card {
     pub fn radius(self) -> f32 {
         match self {
             Card::Picker | Card::Bar => crate::theme::RADIUS_BAR,
-            Card::Dialog | Card::Alert => crate::theme::RADIUS_CARD,
+            Card::Dialog | Card::Alert | Card::Search => crate::theme::RADIUS_CARD,
         }
     }
+}
+
+/// 把未加缓动的进度 `t`（0 到 1）换算为三次缓出（先快后慢）的进度。
+pub(super) fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// 一段动画的时钟：从开始起经过 `duration` 结束，进度按三次缓出（先快后慢）计算。
@@ -190,7 +213,7 @@ impl Clock {
 
     /// 返回应用缓出曲线之后的进度：0 表示刚开始，1 表示已结束。
     pub fn progress(&self) -> f32 {
-        1.0 - (1.0 - self.linear()).powi(3)
+        ease_out(self.linear())
     }
 
     /// 返回未加缓动的进度（经过的时间占时长的比例）：0 表示刚开始，1 表示已结束。
@@ -237,8 +260,8 @@ impl Clock {
         }
     }
 
-    /// 返回往回走的时钟：时长不变，从此刻接着当前的位置反向过渡，新时钟的进度等于 1 减去
-    /// 当前的进度，动画不会跳一下。
+    /// 返回往回走的时钟：时长不变，从此刻继续当前的位置反向过渡，新时钟的进度等于 1 减去
+    /// 当前的进度，动画不会跳变。
     pub fn reversed(&self) -> Clock {
         let back = 1.0 - self.progress();
         // 缓出曲线的反函数：进度为 `back` 时经过的时间比例。
@@ -319,6 +342,7 @@ impl App {
             Card::Bar => &mut self.motion.bar_card,
             Card::Dialog => &mut self.motion.dialog_card,
             Card::Alert => &mut self.motion.alert_card,
+            Card::Search => &mut self.motion.search_card,
         }
     }
 
@@ -353,26 +377,41 @@ impl App {
                 *slot = None;
             }
         }
+        if self.panes.motion.as_ref().is_some_and(|m| m.done()) {
+            self.panes.motion = None;
+        }
 
         settle(&mut self.panels.sidebar.motion, |m| m.clock);
         settle(&mut self.panels.tree.motion, |m| m.clock);
-        self.settle_log_tree();
         self.panels.tree.labels.settle();
         self.git.commit.names.settle();
         self.panels.global.names.settle();
         settle(&mut self.git.commit.shift, |s| s.clock);
-        settle(&mut self.git.commit.actions_slide, |s| s.1);
+        settle(&mut self.git.context_row.motion, |m| m.1);
         settle(&mut self.git.commit.motion, |m| m.clock);
         settle(&mut self.git.log.branches_motion, |m| m.1);
+        settle(&mut self.git.log.details_motion, |m| m.1);
         settle(&mut self.git.log.branch_fold, |m| m.clock);
+        settle(&mut self.git.log.details_fold, |m| m.clock);
+        settle(&mut self.git.log.panel_fold, |m| m.clock);
+        settle(&mut self.git.log.files_motion, |m| m.1);
+        self.git.log.details_names.settle();
+        self.git.log.panel_names.settle();
+        self.git.log.branch_names.settle();
         self.git.log.pills.settle();
         settle(&mut self.git.commit.fold_motion, |m| m.clock);
         settle(&mut self.git.commit.message_motion, |m| m.1);
         settle(&mut self.git.commit.button_motion, |m| m.1);
-        settle(&mut self.git.commit.stash_motion, |m| m.1);
+        settle(&mut self.git.commit.stashes.motion, |m| m.1);
+        settle(&mut self.git.commit.worktrees.motion, |m| m.1);
+        settle(&mut self.git.commit.history.drawer.motion, |m| m.1);
+        settle(&mut self.git.panel.motion, |m| m.1);
         settle(&mut self.panels.outline.motion, |m| m.1);
         settle(&mut self.panels.outline.fold, |f| f.clock);
         settle(&mut self.preview.markdown.toc_fade, |c| *c);
+        settle(&mut self.preview.markdown.toc_close, |c| *c);
+        settle(&mut self.preview.markdown.toc_glow, |g| g.1);
+        settle(&mut self.git.commit.history.card_slide, |s| s.1);
         settle(&mut self.preview.markdown.toc_pin, |p| p.1);
         settle(&mut self.preview.markdown.toc_flash, |f| f.1);
         settle(&mut self.preview.markdown.anchor_flash, |f| f.1);
@@ -381,13 +420,22 @@ impl App {
         settle(&mut self.panels.global.field_motion, |m| m.2);
         settle(&mut self.panels.global.motion, |m| m.clock);
         settle(&mut self.motion.fold_motion, |m| m.clock);
+        if let Some(motion) = &mut self.motion.caret_motion {
+            motion.settle();
+        }
         self.finish_diff_fold(false);
+        self.finish_combined_fold(false);
         settle(&mut self.scroll.glide, |g| g.clock);
         self.scroll.pane_glides.retain(|g| !g.clock.done());
         settle(&mut self.overlays.picker.motion, |m| m.clock);
         settle(&mut self.preview.pdf.zoom_motion, |m| m.clock);
         settle(&mut self.preview.picture_view.zoom_motion, |m| m.clock);
         settle(&mut self.preview.pdf.strip_motion, |m| m.1);
+        settle(&mut self.preview.latex.status_motion, |m| m.2);
+        if let Some(dialog) = &mut self.overlays.form_dialog {
+            settle(&mut dialog.confirm_motion, |m| m.2);
+        }
+        settle(&mut self.preview.pdf.tools.motion, |m| m.1);
         settle(&mut self.overlays.picker.fold, |f| f.clock);
         if self.overlays.picker.places_in.is_some_and(|c| c.done()) {
             self.overlays.picker.places_in = None;
@@ -396,10 +444,7 @@ impl App {
             self.git.branch.finished = None;
         }
         settle(&mut self.overlays.picker.places_out, |g| g.clock);
-        if self.notice.entering.is_some_and(|c| c.done()) {
-            self.notice.entering = None;
-        }
-        settle(&mut self.notice.leaving, |g| g.clock);
+        self.notices.settle();
         settle(&mut self.diff.fade, |f| f.clock);
         if self.diff.pulse.is_some_and(|c| c.done()) {
             self.diff.pulse = None;
@@ -410,13 +455,21 @@ impl App {
         self.motion.bar_card.settle();
         self.motion.dialog_card.settle();
         self.motion.alert_card.settle();
+        self.motion.search_card.settle();
         if self.settings.motion.is_none() {
             self.settings.cache = None;
         }
         settle(&mut self.settings.mode_slide, |s| s.1);
+        settle(&mut self.overlays.tooltip.leaving, |l| l.3);
+        if let Some(bar) = &mut self.disk.loads.bar {
+            bar.settle();
+        }
         settle(&mut self.settings.switch_slide, |s| s.1);
+        settle(&mut self.settings.key_slide, |s| s.1);
         settle(&mut self.motion.setup_intro, |c| *c);
         settle(&mut self.motion.setup_outro, |c| *c);
+        settle(&mut self.motion.setup_page, |c| *c);
+        settle(&mut self.motion.about_logo, |l| l.0);
         self.show_update_notice();
         settle(&mut self.git.log.fade, |c| *c);
         self.settle_hint();
@@ -424,9 +477,13 @@ impl App {
         self.tabs.closing.retain(|g| !g.clock.done());
         self.tabs.opening.retain(|(_, c)| !c.done());
         self.terminal.strip.settle();
-        settle(&mut self.terminal.motion, |m| m.clock);
-        settle(&mut self.terminal.grow, |c| *c);
+        for dock in crate::app::terminal::Dock::ALL {
+            let state = self.terminal.dock_mut(dock);
+            settle(&mut state.motion, |m| m.clock);
+            settle(&mut state.grow, |c| *c);
+        }
         settle(&mut self.preview.markdown.motion, |m| m.clock);
+        settle(&mut self.http.finished, |f| f.clock);
         self.status.motion.settle();
     }
 
@@ -464,23 +521,37 @@ impl App {
     pub(super) fn animating(&self) -> bool {
         self.panels.sidebar.motion.is_some()
             || self.panels.tree.motion.is_some()
-            || self.log_tree_animating()
+            || self.panes.motion.is_some()
             || self.panels.tree.labels.moving()
             || self.git.commit.names.moving()
             || self.panels.global.names.moving()
-            || self.git.commit.actions_slide.is_some()
             || self.git.commit.shift.is_some()
             || self.git.commit.motion.is_some()
             || self.git.log.branches_motion.is_some()
+            || self.git.log.details_motion.is_some()
             || self.git.log.branch_fold.is_some()
+            || self.git.log.details_fold.is_some()
+            || self.git.log.panel_fold.is_some()
+            || self.git.log.files_motion.is_some()
+            || self.git.log.details_names.moving()
+            || self.git.log.panel_names.moving()
+            || self.git.log.branch_names.moving()
             || self.git.log.pills.moving()
             || self.git.commit.fold_motion.is_some()
             || self.git.commit.message_motion.is_some()
             || self.git.commit.button_motion.is_some()
-            || self.git.commit.stash_motion.is_some()
+            || self.git.context_row.motion.is_some()
+            || self.git.commit.stashes.motion.is_some()
+            || self.git.commit.worktrees.motion.is_some()
+            || self.git.commit.history.drawer.motion.is_some()
+            || self.git.panel.motion.is_some()
             || self.panels.outline.motion.is_some()
             || self.panels.outline.fold.is_some()
             || self.preview.markdown.toc_fade.is_some()
+            || self.preview.markdown.toc_close.is_some()
+            || self.preview.markdown.toc_glow.is_some()
+            || self.git.commit.history.card_slide.is_some()
+            || self.preview.markdown.catch_up.pending
             || self.preview.markdown.toc_pin.is_some()
             || self.preview.markdown.toc_flash.is_some()
             || self.preview.markdown.anchor_flash.is_some()
@@ -492,6 +563,8 @@ impl App {
             || self.panels.global.rows_moving()
             || self.motion.fold_motion.is_some()
             || self.motion.diff_fold.is_some()
+            || self.git.combined.as_ref().is_some_and(|t| t.folding())
+            || self.motion.caret_motion.is_some_and(|m| m.moving())
             || self.scroll.glide.is_some()
             || self.scroll.wheel.glide.is_some()
             || !self.scroll.pane_glides.is_empty()
@@ -501,12 +574,13 @@ impl App {
             || self.preview.pdf.zoom_motion.is_some()
             || self.preview.picture_view.zoom_motion.is_some()
             || self.preview.pdf.strip_motion.is_some()
+            || self.preview.latex.status_motion.is_some()
+            || (self.overlays.form_dialog.as_ref()).is_some_and(|d| d.confirm_motion.is_some())
+            || self.preview.pdf.tools.motion.is_some()
             || self.overlays.picker.fold.is_some()
             || self.overlays.picker.places_in.is_some()
             || self.overlays.picker.places_out.is_some()
-            || self.notice.entering.is_some()
-            || self.notice.leaving.is_some()
-            || (self.notice.action.as_ref()).is_some_and(|action| action.in_progress())
+            || self.notices.animating()
             || self.diff.fade.is_some()
             || self.diff.pulse.is_some()
             || self.panels.sidebar.view_slide.is_some()
@@ -515,32 +589,65 @@ impl App {
             || self.motion.bar_card.motion.is_some()
             || self.motion.dialog_card.motion.is_some()
             || self.motion.alert_card.motion.is_some()
+            || self.motion.search_card.motion.is_some()
             || self.settings.mode_slide.is_some()
             || self.settings.switch_slide.is_some()
+            || self.settings.key_slide.is_some()
             || self.motion.setup_intro.is_some()
             || self.motion.setup_outro.is_some()
+            || self.motion.setup_page.is_some()
+            || self.motion.about_logo.is_some()
             || self.git.log.fade.is_some()
             || self.hint_animating()
             || !self.tabs.slides.is_empty()
             || !self.tabs.closing.is_empty()
             || !self.tabs.opening.is_empty()
             || self.terminal.strip.animating()
-            || self.terminal.motion.is_some()
-            || self.terminal.grow.is_some()
+            || self.terminal.primary.motion.is_some()
+            || self.terminal.primary.grow.is_some()
+            || self.terminal.other.motion.is_some()
+            || self.terminal.other.grow.is_some()
             || self.motion.module_fx.moving()
             || self.motion.tool_fold.moving()
             || self.scrollbars_animating()
             || self.preview.markdown.motion.is_some()
+            || self.preview.markdown.drag.item_motion.is_some()
+            || self
+                .preview
+                .markdown
+                .drag
+                .session
+                .as_ref()
+                .is_some_and(crate::app::preview::markdown::drag::BlockDrag::animating)
             || self.status.motion.moving()
+            || self.overlays.tooltip.leaving.is_some()
+            || self.tooltip_fading_in()
+            || (self.disk.loads.bar).is_some_and(|b| b.clock.is_some())
+            || self.http_animating()
             || ((self.git.branch.running.is_some()
                 || self.git.branch.finished.is_some()
-                || self.commit_refreshing())
+                || self.commit_refreshing()
+                || self.git.commit.generating.running())
                 && self.commit_shown())
     }
 }
 
+mod caret;
+pub(crate) use caret::CaretTarget;
+
 mod presence;
 pub use presence::*;
+
+/// 悬停提示相对它对着的范围放在哪里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TipPlace {
+    /// 按钮下方居中（下方放不下时在上方）。
+    Below,
+    /// 按钮左侧、与按钮同高：概览标尺紧靠窗口右边缘。
+    Beside,
+    /// 列表的一行：文字从鼠标的横坐标开始，放在这一行下方（放不下时在上方）。
+    Pointer,
+}
 
 /// 工具栏按钮悬停提示的计时状态。
 #[derive(Default)]
@@ -549,6 +656,58 @@ pub struct Tooltip {
     pub(crate) since: Option<Instant>,
     /// 提示是否已绘制出来；已绘制时无需再为提示唤醒事件循环。
     pub(crate) shown: bool,
+    /// 开始悬停时鼠标的横坐标：对着列表一行的提示从这里开始（见 [`TipPlace::Pointer`]）。
+    pub(crate) pointer_x: f32,
+    /// 最近一次画出的提示：对着的范围、文字和位置（见 `view::draw_tip`）。
+    pub(crate) last: std::cell::RefCell<Option<(Rect, String, TipPlace)>>,
+    /// 鼠标离开后正在淡出的提示和淡出的时钟。
+    pub(crate) leaving: Option<(Rect, String, TipPlace, Clock)>,
+    /// 输入后暂停诊断提示，直到鼠标再次移动。
+    pub(in crate::app) lsp_dismissed: bool,
+}
+
+/// 悬停提示淡入、淡出的时长，取 [`DETAILS_FADE`]：只为缓和出现和消失，比卡片的动画短。
+pub(crate) const TOOLTIP_FADE: Duration = DETAILS_FADE;
+
+impl App {
+    /// 悬停提示此刻的不透明度：停留满 `TOOLTIP_DELAY` 之后在 [`TOOLTIP_FADE`] 内淡入；关闭了
+    /// 动画效果时直接显示。
+    pub(crate) fn tooltip_opacity(&self) -> f32 {
+        let Some(since) = self.overlays.tooltip.since.filter(|_| self.animations_on()) else {
+            return 1.0;
+        };
+        let shown = since.elapsed().saturating_sub(crate::theme::TOOLTIP_DELAY);
+        (shown.as_secs_f32() / TOOLTIP_FADE.as_secs_f32()).min(1.0)
+    }
+
+    /// 悬停提示是否正在淡入。
+    fn tooltip_fading_in(&self) -> bool {
+        self.overlays.tooltip.shown && self.tooltip_opacity() < 1.0
+    }
+
+    /// 立即关闭诊断提示，避免跳转或滚动后在鼠标下重新显示。
+    pub(in crate::app) fn dismiss_lsp_tooltip(&mut self) {
+        let tip = &mut self.overlays.tooltip;
+        if matches!(self.pointer.hover, Hover::LspDiagnostic(_)) && tip.since.take().is_some() {
+            tip.last.take();
+            tip.leaving = None;
+            tip.shown = false;
+            tip.lsp_dismissed = true;
+            self.request_redraw();
+        }
+    }
+
+    /// 悬停的目标变了：正显示着的提示开始淡出。
+    pub(super) fn leave_tooltip(&mut self) {
+        let last = self.overlays.tooltip.last.take();
+        if matches!(self.pointer.hover, Hover::LspDiagnostic(_)) {
+            return;
+        }
+        if let (true, Some((rect, label, place))) = (self.overlays.tooltip.shown, last) {
+            let clock = self.clock(TOOLTIP_FADE);
+            self.overlays.tooltip.leaving = clock.map(|c| (rect, label, place, c));
+        }
+    }
 }
 
 /// 光标闪烁的状态：当前是否显示，以及闪烁周期的起点。
@@ -586,6 +745,11 @@ pub(crate) struct Motions {
     pub(crate) setup_intro: Option<animation::Clock>,
     /// 点击「完成」之后从「首次设置」换到开始页的过渡动画的时钟；没有在播放时为 `None`。
     pub(crate) setup_outro: Option<animation::Clock>,
+    /// 「首次设置」两页之间切换的过渡动画的时钟；没有在播放时为 `None`。
+    pub(crate) setup_page: Option<animation::Clock>,
+    /// 「关于」页的图标逐层出现的动画：时钟，以及动画开始前等待的那一段占时长的比例（设置
+    /// 浮层出现期间）；没有在播放时为 `None`。
+    pub(crate) about_logo: Option<(animation::Clock, f32)>,
     /// 工具栏按钮收入「⋯」或从「⋯」中移出的动画。
     pub(crate) tool_fold: ToolFold,
     /// 编辑区顶部输入条出现、消失的动画。
@@ -594,6 +758,8 @@ pub(crate) struct Motions {
     pub(crate) dialog_card: animation::CardFx,
     /// 窗口内绘制的提示框出现、消失的动画。
     pub(crate) alert_card: animation::CardFx,
+    /// 在文件中查找的对话框出现、消失的动画。
+    pub(crate) search_card: animation::CardFx,
     /// 开关 Git、终端模块时，视图切换器中的「提交」一段、状态栏的终端开关和分支名
     /// 出现、消失的动画。
     pub(crate) module_fx: animation::ModuleFx,
@@ -601,6 +767,8 @@ pub(crate) struct Motions {
     pub fold_motion: Option<FoldMotion>,
     /// 差异标签中未改动内容折叠、展开的过渡。
     pub(crate) diff_fold: Option<diff::DiffFoldMotion>,
+    /// 主光标从上一位置滑到新位置的动画。
+    pub(crate) caret_motion: Option<caret::CaretMotion>,
 }
 
 #[cfg(test)]

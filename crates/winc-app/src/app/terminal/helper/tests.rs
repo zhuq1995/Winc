@@ -24,21 +24,11 @@ impl App {
     /// 返回记下的文件，交给 [`App::sent_to_helper`] 读。测试直接放进来的标签（`show_terminal`）
     /// 不占编号，这里补上，之后新建的标签不和它们重号。
     pub(crate) fn attach_recording_helper(&mut self, dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("sent.bin");
         let script = dir.join("record.sh");
         let body = format!("#!/bin/sh\nexec cat > '{}'\n", log.display());
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // 别的测试线程 fork 时会短暂继承这个脚本的写入端，此时执行得到 `ExecutableFileBusy`。
-        let mut client = Client::start(&script, || {});
-        for _ in 0..100 {
-            if !matches!(&client, Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            client = Client::start(&script, || {});
-        }
+        winc_backend::testing::write_script(&script, &body);
+        let client = Client::start(&script, || {});
         self.terminal.client = Some(client.expect("启动记录消息的脚本"));
         self.terminal.ready = true;
         let t = &mut self.terminal;
@@ -104,6 +94,44 @@ fn launched(
 }
 
 #[test]
+fn opens_ignore_local_tabs_and_warn_for_disconnected_ssh_tabs() {
+    let mut app = App::for_test(
+        winc_editor::Editor::default(),
+        winc_config::Config::default(),
+    );
+    app.terminal.tabs.push(TermTab::new(1, Size::default()));
+    let mut ssh = TermTab::new(2, Size::default());
+    let target = winc_backend::Target::new("terminal-open-offline").unwrap();
+    ssh.remote_target = Some(target.clone());
+    app.terminal.tabs.push(ssh);
+    let open = |tab, path: &[u8]| FromHelper::Event {
+        tab,
+        event: Event::Open {
+            path: path.to_vec(),
+            directory: false,
+            line: 1,
+            col: 0,
+        },
+    };
+    let count = app.editor.tab_count();
+    for (tab, path) in [
+        (1, &b"/local.rs"[..]),
+        (3, b"/missing-tab.rs"),
+        (2, b"relative.rs"),
+        (2, b"/bad/control\n.rs"),
+        (2, b"/bad/../traversal.rs"),
+    ] {
+        app.terminal_message(open(tab, path));
+        assert_eq!(app.editor.tab_count(), count);
+        assert!(app.notices.is_empty());
+    }
+    app.terminal_message(open(2, b"/valid/new.rs"));
+    assert_eq!(app.editor.tab_count(), count);
+    let notice = t!("workspace-remote-lost", host = target.as_str());
+    assert_eq!(app.notices.text(), Some(notice.as_str()));
+}
+
+#[test]
 fn the_terminal_signs_in_with_the_key_file_given_for_the_host() {
     let target = winc_backend::Target::new("me@keyed-terminal").unwrap();
     let dir = winc_backend::virtual_path(&target, b"/srv");
@@ -115,25 +143,80 @@ fn the_terminal_signs_in_with_the_key_file_given_for_the_host() {
 
 #[test]
 fn a_remote_shell_gets_the_integration_once_its_scripts_are_there() {
+    use winc_backend::remote::Host;
+
     let target = winc_backend::Target::new("me@integrated").unwrap();
     let at = winc_backend::locate(&winc_backend::virtual_path(&target, b"/srv/app")).unwrap();
     let command = |integration, ready| {
-        let launch = remote_launch(&at, integration, ready);
+        let launch = remote_launch(&at, integration, ready, None, Some(Host::Unix));
         String::from_utf8(launch.args.last().unwrap().clone()).unwrap()
     };
     let plain = "cd '/srv/app' && exec $SHELL -l";
     assert_eq!(command(Integration::Off, true), plain);
-    // 脚本还没有写到那台主机上：照常启动登录 shell。
-    assert_eq!(command(Integration::On { prompt: true }, false), plain);
-    let integrated = command(Integration::On { prompt: false }, true);
+    // 脚本还没有写到那台主机上：仍然启动登录 shell。
+    let on = |prompt, python| Integration::On { prompt, python };
+    assert_eq!(command(on(true, true), false), plain);
+    let integrated = command(on(false, true), true);
     assert!(
         integrated.starts_with("cd '/srv/app' && exec sh -c '"),
         "{integrated}"
     );
-    // 随机数的位置留给辅助进程填，其后是「不换提示符」。
+    // 随机数的位置留给辅助进程填，最后一项开启远端打开命令。
     assert!(
-        integrated.ends_with("' winc @WINC_NONCE@ 0"),
+        integrated.ends_with("' winc @WINC_NONCE@ 0 1 '' 1"),
         "{integrated}"
+    );
+    // 用户没有允许加载环境时告诉远端的脚本。
+    assert!(command(on(true, false), true).ends_with("' winc @WINC_NONCE@ 1 0 '' 1"));
+
+    // 选定的 shell：脚本就绪时作为启动脚本的参数，否则直接以登录方式启动它。
+    let chosen = |integration, ready| {
+        let launch = remote_launch(
+            &at,
+            integration,
+            ready,
+            Some("/usr/bin/fish"),
+            Some(Host::Unix),
+        );
+        String::from_utf8(launch.args.last().unwrap().clone()).unwrap()
+    };
+    assert!(chosen(on(true, true), true).ends_with("' winc @WINC_NONCE@ 1 1 '/usr/bin/fish' 1"));
+    assert_eq!(
+        chosen(Integration::Off, true),
+        "cd '/srv/app' && exec '/usr/bin/fish' -l"
+    );
+    assert_eq!(
+        chosen(on(true, true), false),
+        "cd '/srv/app' && exec '/usr/bin/fish' -l"
+    );
+}
+
+#[test]
+fn a_windows_git_bash_terminal_keeps_integration_without_the_open_command() {
+    use winc_backend::remote::{Host, Shell};
+
+    let at = winc_backend::Location {
+        target: winc_backend::Target::new("windows-git-bash").unwrap(),
+        path: b"/C:/work".to_vec(),
+    };
+    let launch = remote_launch(
+        &at,
+        Integration::On {
+            prompt: true,
+            python: false,
+        },
+        true,
+        Some("/usr/bin/bash"),
+        Some(Host::Windows(Shell::Posix)),
+    );
+    let command = std::str::from_utf8(launch.args.last().unwrap()).unwrap();
+    assert!(
+        command.starts_with("cd 'C:/work' && exec sh -c '"),
+        "{command}"
+    );
+    assert!(
+        command.ends_with("' winc @WINC_NONCE@ 1 0 '/usr/bin/bash' 0"),
+        "{command}"
     );
 }
 
@@ -200,8 +283,11 @@ fn a_directory_reported_by_a_wsl_shell_is_not_a_windows_working_directory() {
 #[test]
 fn working_directories_stay_as_reported_outside_a_distribution() {
     let path = b"/home/me".to_vec();
-    assert_eq!(local_cwd(None, path.clone()), path);
-    assert_eq!(local_cwd(Some(Path::new("/work")), path.clone()), path);
+    assert_eq!(local_cwd(None, path.clone()), Some(path.clone()));
+    assert_eq!(
+        local_cwd(Some(Path::new("/work")), path.clone()),
+        Some(path)
+    );
 }
 
 #[cfg(windows)]
@@ -210,7 +296,7 @@ fn working_directories_in_a_distribution_become_windows_paths() {
     let root = Path::new(r"\\wsl.localhost\Ubuntu\work");
     assert_eq!(
         local_cwd(Some(root), b"/home/me".to_vec()),
-        br"\\wsl.localhost\Ubuntu\home\me".to_vec()
+        Some(br"\\wsl.localhost\Ubuntu\home\me".to_vec())
     );
 }
 
@@ -233,4 +319,129 @@ fn the_shell_setting_takes_priority() {
         Some(r"C:\Program Files\Git\bin\bash.exe")
     );
     assert_eq!(args, ["--login", "-i"]);
+}
+
+#[test]
+fn a_remote_folder_starts_the_shell_chosen_for_that_host() {
+    use crate::app::terminal::shells::ShellChoice;
+    let target = winc_backend::Target::new("me@shell-host").unwrap();
+    let dir = winc_backend::virtual_path(&target, b"/srv");
+    let fish = ShellChoice {
+        name: "fish".into(),
+        command: "/usr/bin/fish".into(),
+    };
+    assert!(crate::app::remote::shells(&target).is_empty());
+    crate::app::remote::set_shells(&target, vec![fish.clone()]);
+    assert_eq!(crate::app::remote::shells(&target), [fish]);
+
+    // 那台主机上的路径传给 `ssh` 的命令；本机的命令名对远端不适用。
+    let (_, args, _) = launched(Some("/usr/bin/fish"), dir.to_str().unwrap(), false);
+    assert_eq!(args.last().unwrap(), "cd '/srv' && exec '/usr/bin/fish' -l");
+    let (_, args, _) = launched(Some("pwsh.exe"), dir.to_str().unwrap(), true);
+    assert_eq!(args.last().unwrap(), "cd '/srv' && exec $SHELL -l");
+}
+
+#[test]
+fn terminal_paths_belong_to_the_host_the_folder_is_on() {
+    let target = winc_backend::Target::new("me@path-host").unwrap();
+    let root = winc_backend::virtual_path(&target, b"/srv/app");
+    // 打开的目录在远端主机上：shell 报告的绝对路径是那台主机上的路径，重启标签时回到那里。
+    assert_eq!(
+        terminal_path(&root, PathBuf::from("/srv/app/src")),
+        winc_backend::virtual_path(&target, b"/srv/app/src")
+    );
+    assert_eq!(
+        local_cwd(Some(&root), b"/srv/app/src".to_vec()),
+        Some(os_bytes(root.join("src").as_os_str()))
+    );
+    // 相对路径由调用方接在目录后面；本机的目录原样返回。
+    assert_eq!(
+        terminal_path(&root, PathBuf::from("src/a.rs")),
+        PathBuf::from("src/a.rs")
+    );
+    let local = std::path::Path::new("/tmp/project");
+    assert_eq!(
+        terminal_path(local, PathBuf::from("/tmp/x")),
+        PathBuf::from("/tmp/x")
+    );
+}
+
+#[test]
+fn a_virtual_path_in_terminal_output_is_not_adopted() {
+    let target = winc_backend::Target::new("other@elsewhere").unwrap();
+    let forged = winc_backend::virtual_path(&target, b"/tmp");
+    let local = Path::new("/tmp/project");
+    let remote =
+        winc_backend::virtual_path(&winc_backend::Target::new("me@own-host").unwrap(), b"/srv");
+    // 无论打开的目录在本机还是远端主机上，输出都不能指定另一台主机。
+    for root in [None, Some(local), Some(remote.as_path())] {
+        assert_eq!(local_cwd(root, os_bytes(forged.as_os_str())), None);
+        assert_eq!(reported_path(root, forged.clone()), None);
+    }
+    assert_eq!(
+        reported_path(Some(local), PathBuf::from("/tmp/x")),
+        Some(PathBuf::from("/tmp/x"))
+    );
+}
+
+#[test]
+fn a_path_already_on_the_host_is_not_mapped_again() {
+    let target = winc_backend::Target::new("me@again-host").unwrap();
+    let root = winc_backend::virtual_path(&target, b"/srv");
+    // 标签记下的目录、恢复的现场都是换算过的：再经过一次仍是同一个路径，随后在那台主机上
+    // 启动，而不是本机的 shell。
+    let once = terminal_path(&root, PathBuf::from("/srv/app"));
+    assert_eq!(terminal_path(&root, once.clone()), once);
+    let (program, args, _) = launched(None, once.to_str().unwrap(), true);
+    assert_eq!(program.as_deref(), Some("ssh"));
+    assert_eq!(args.last().unwrap(), "cd '/srv/app' && exec $SHELL -l");
+    // 相对路径和空路径不属于任何主机，原样返回。
+    assert_eq!(terminal_path(&root, PathBuf::new()), PathBuf::new());
+}
+
+#[test]
+fn the_default_shell_stays_on_this_machine() {
+    // 设置中的默认 shell 是本机的命令：WSL 发行版中的目录和远端主机上的目录不用。
+    let distro = br"\\wsl.localhost\Ubuntu\home\me\project";
+    assert!(!default_shell_applies(distro, true));
+    let target = winc_backend::Target::new("me@shell-default").unwrap();
+    let remote = winc_backend::virtual_path(&target, b"/srv");
+    assert!(!default_shell_applies(&os_bytes(remote.as_os_str()), true));
+    // 本机的目录按设置；其他系统上这种写法不表示发行版中的目录。
+    assert!(default_shell_applies(br"C:\code\project", true));
+    assert!(default_shell_applies(distro, false));
+    assert!(default_shell_applies(b"", true));
+}
+
+#[test]
+fn a_windows_host_gets_a_command_its_login_shell_understands() {
+    use winc_backend::remote::Shell;
+
+    let target = winc_backend::Target::new("me@winbox").unwrap();
+    let at =
+        winc_backend::locate(&winc_backend::virtual_path(&target, b"/C:/Users/me/My App")).unwrap();
+    let command = |login, shell| {
+        let launch = windows_launch(&at, login, shell);
+        assert_eq!(launch.program.as_deref(), Some(&b"ssh"[..]));
+        String::from_utf8(launch.args.last().unwrap().clone()).unwrap()
+    };
+    // 没有选定 shell 时启动登录 shell 本身。
+    assert_eq!(
+        command(Shell::Cmd, None),
+        r#"cd /d "C:\Users\me\My App" && cmd.exe"#
+    );
+    assert_eq!(
+        command(Shell::PowerShell, None),
+        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'powershell.exe' '-NoLogo'"
+    );
+    // 含空格的程序路径：cmd 中加双引号，PowerShell 中加单引号并经调用运算符启动。
+    let bash = Some(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#);
+    assert_eq!(
+        command(Shell::Cmd, bash),
+        r#"cd /d "C:\Users\me\My App" && "C:\Program Files\Git\bin\bash.exe" --login -i"#
+    );
+    assert_eq!(
+        command(Shell::PowerShell, bash),
+        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'C:\Program Files\Git\bin\bash.exe' '--login' '-i'"
+    );
 }

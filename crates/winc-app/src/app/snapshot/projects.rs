@@ -114,12 +114,7 @@ fn winc_with_projects(count: usize) -> (Winc, WindowKey) {
     let mut winc = Winc::new(None, None);
     let first = winc.add_detached(blank_app(false));
     for _ in 1..count {
-        winc.add_detached(App::new(
-            Editor::default(),
-            None,
-            Bench::from_env(),
-            Config::default(),
-        ));
+        winc.add_detached(App::for_test(Editor::default(), Config::default()));
     }
     winc.settle_for_test();
     (winc, first)
@@ -141,8 +136,7 @@ fn press_first_project(app: &mut App) -> (f32, f32) {
 fn project_rows_and_close_buttons_do_not_respond_under_modals() {
     let (mut winc, first) = winc_with_projects(5);
     let app = winc.app(first);
-    app.frame.renderer =
-        Some(Renderer::offscreen(SIZE.0, 180.0, SCALE, app.palette.frame_bg, None, None).unwrap());
+    app.frame.renderer = Some(offscreen(app, (SIZE.0, 180.0), SCALE));
     paint(app);
     let row = center(app.projects_hits[1].0);
     app.pointer.cursor_inside = true;
@@ -260,8 +254,7 @@ fn releasing_a_project_after_its_row_changes_discards_the_drop() {
 fn scrolling_during_a_project_drag_updates_the_drop() {
     let (mut winc, first) = winc_with_projects(5);
     let app = winc.app(first);
-    app.frame.renderer =
-        Some(Renderer::offscreen(SIZE.0, 180.0, SCALE, app.palette.frame_bg, None, None).unwrap());
+    app.frame.renderer = Some(offscreen(app, (SIZE.0, 180.0), SCALE));
     paint(app);
     let (x, _) = press_first_project(app);
     app.on_mouse_move(x, app.projects_hits[1].0.bottom() - 1.0);
@@ -292,8 +285,7 @@ fn narrowing_the_project_viewport_ignores_old_hit_areas() {
     app.on_mouse_move(x, end_y);
     assert_eq!(app.dragged_project(), Some((first, 2)));
 
-    app.frame.renderer =
-        Some(Renderer::offscreen(106.0, SIZE.1, SCALE, app.palette.frame_bg, None, None).unwrap());
+    app.frame.renderer = Some(offscreen(app, (106.0, SIZE.1), SCALE));
     app.relayout();
     assert!(!app.layout.projects.contains(x, end_y));
     app.on_mouse_up(MouseButton::Left);

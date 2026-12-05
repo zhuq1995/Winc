@@ -7,6 +7,7 @@
 //! 只由用户的操作触发运行。
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use winc_config::{
     RunConfig, affects_detected_configs, create_run_configs, detected_run_configs,
@@ -15,8 +16,9 @@ use winc_config::{
 use winc_i18n::t;
 use winc_pty::protocol::ToHelper;
 
-use super::HeaderHit;
-use super::helper::{Integration, Launch, environment, launch, os_bytes};
+use super::helper::{Integration, Launch, default_shell_applies, environment, launch, os_bytes};
+use super::{HeaderHit, TermTab};
+use crate::app::NoticeKind;
 use crate::app::input::context_menu::menu_below;
 use crate::app::input::context_menu::{MenuButton, MenuTarget};
 use crate::app::lifecycle::alert::AlertButton;
@@ -37,7 +39,6 @@ pub(crate) enum RunButton {
 }
 
 /// 当前目录的运行配置。
-#[derive(Default)]
 pub(crate) struct RunConfigs {
     /// 文件中的配置。
     pub list: Vec<RunConfig>,
@@ -47,6 +48,39 @@ pub(crate) struct RunConfigs {
     pub detected: bool,
     /// 上一次报告的问题：文件没有变化时不重复提示。
     problems: Vec<String>,
+    /// 向后台发出过几次读取；只采用最后一次的结果。
+    loads: u64,
+    /// 后台读好的配置的通道：发送端交给工作线程，接收端由界面线程轮询。
+    results: (mpsc::Sender<Loaded>, mpsc::Receiver<Loaded>),
+    /// 等配置读好后在界面线程上继续做的事（运行、打开菜单）。
+    after: Vec<AfterLoad>,
+}
+
+impl Default for RunConfigs {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            selected: None,
+            detected: false,
+            problems: Vec::new(),
+            loads: 0,
+            results: mpsc::channel(),
+            after: Vec::new(),
+        }
+    }
+}
+
+/// 运行配置读好后在界面线程上继续做的事。
+type AfterLoad = Box<dyn FnOnce(&mut App)>;
+
+/// 后台读好的运行配置。
+struct Loaded {
+    /// 第几次读取，和读的是哪个目录的。
+    load: u64,
+    root: PathBuf,
+    list: Vec<RunConfig>,
+    problems: Vec<String>,
+    detected: bool,
 }
 
 impl RunConfigs {
@@ -153,7 +187,10 @@ fn run_launch(
         .cwd
         .as_ref()
         .map_or(root.to_path_buf(), |cwd| root.join(cwd));
-    let mut launch = launch(shell, os_bytes(dir.as_os_str()), windows, Integration::Off);
+    let dir = os_bytes(dir.as_os_str());
+    // 默认 shell 是本机的命令：目录在 WSL 发行版中时命令在发行版内运行。
+    let shell = shell.filter(|_| default_shell_applies(&dir, windows));
+    let mut launch = launch(shell, dir, windows, Integration::Off);
     let kind = launch_kind(&launch, windows);
     let mut line = command_line(config, kind);
     let args: Vec<String> = match kind {
@@ -186,29 +223,76 @@ fn run_launch(
 }
 
 /// 记录用户同意运行 `config` 时使用的键：同一个文件中的各配置分别记录。
+///
+/// 名字接在配置文件的路径后面，不用 `Path::join`：名字写成绝对路径时它会取代整个路径，键就
+/// 成了别的目录的。
 fn trust_key(root: &Path, config: &RunConfig) -> PathBuf {
-    run_configs_path(root).join(&config.name)
+    let mut key = run_configs_path(root).into_os_string();
+    key.push(std::path::MAIN_SEPARATOR_STR);
+    key.push(&config.name);
+    PathBuf::from(key)
 }
 
 impl App {
-    /// 重新读取当前目录的运行配置；终端模块关着或没有打开目录时清空。
+    /// 在后台重新读取当前目录的运行配置；终端模块关着或没有打开目录时清空。
     pub(in crate::app) fn reload_run_configs(&mut self) {
+        self.reload_run_configs_then(|_| {});
+    }
+
+    /// 同 [`App::reload_run_configs`]，配置读好换上后在界面线程上调用 `after`；期间换了目录时
+    /// 不调用。
+    fn reload_run_configs_then(&mut self, after: impl FnOnce(&mut App) + 'static) {
+        self.run.loads += 1;
+        self.run.after.push(Box::new(after));
+        let load = self.run.loads;
         let root = self.editor.root().filter(|_| self.terminal_enabled());
-        let (mut list, problems) = root.map(load_run_configs).unwrap_or_default();
-        // 配置文件优先；没有文件时列出识别到的命令。文件存在但为空时尊重用户的选择。
-        let detected = root.is_some_and(|root| !winc_backend::fs::exists(run_configs_path(root)));
-        if let Some(root) = root.filter(|_| detected) {
-            list = detected_run_configs(root);
+        let Some(root) = root.map(Path::to_path_buf) else {
+            self.run_configs_loaded(Vec::new(), Vec::new(), false);
+            return;
+        };
+        let sender = self.run.results.0.clone();
+        self.spawn_then(UserEvent::RunConfigsLoaded, move || {
+            let (mut list, problems) = load_run_configs(&root);
+            // 配置文件优先；没有文件时列出识别到的命令。文件存在但为空时尊重用户的选择。
+            let detected = !winc_backend::fs::exists(run_configs_path(&root));
+            if detected {
+                list = detected_run_configs(&root);
+            }
+            let _ = sender.send(Loaded {
+                load,
+                root,
+                list,
+                problems,
+                detected,
+            });
+        });
+    }
+
+    /// 收取后台读好的运行配置：只采用最后一次读取的，期间换了目录的丢弃。
+    pub(in crate::app) fn poll_run_configs(&mut self) {
+        while let Ok(loaded) = self.run.results.1.try_recv() {
+            if loaded.load != self.run.loads {
+                continue;
+            }
+            if self.editor.root() == Some(loaded.root.as_path()) {
+                self.run_configs_loaded(loaded.list, loaded.problems, loaded.detected);
+            } else {
+                self.run.after.clear();
+            }
         }
+    }
+
+    /// 换上读好的运行配置，报告其中新出现的问题，再做等着它的事。
+    fn run_configs_loaded(&mut self, list: Vec<RunConfig>, problems: Vec<String>, detected: bool) {
         self.run.detected = detected;
         let changed = self.run.list != list;
         self.run.list = list;
         if self.run.problems != problems {
             if let Some(problem) = problems.first() {
-                self.notify(t!(
-                    "terminal-run-config-problem",
-                    problem = problem.as_str()
-                ));
+                self.notify(
+                    NoticeKind::Error,
+                    t!("terminal-run-config-problem", problem = problem.as_str()),
+                );
             }
             self.run.problems = problems;
         }
@@ -216,19 +300,23 @@ impl App {
             self.relayout();
             self.request_redraw();
         }
+        for after in std::mem::take(&mut self.run.after) {
+            after(self);
+        }
     }
 
-    /// 打开另一个目录时换上它的运行配置和上次选中的配置。
+    /// 打开另一个目录时换上它的运行配置和上次选中的配置；读好之前没有配置。
     pub(in crate::app) fn switch_run_configs(&mut self, selected: Option<String>) {
         self.run.selected = selected;
         self.run.problems.clear();
+        self.run.list.clear();
+        self.run.after.clear();
         self.reload_run_configs();
     }
 
     /// 窗口建好时读取运行配置和上次选中的配置：启动时恢复的目录不经过 `open_folder_now`。
     pub(in crate::app) fn load_run_configs_for_window(&mut self) {
-        let root = self.editor.root();
-        let session = root.and_then(|root| self.state.session_for(root));
+        let session = self.current_session();
         let selected = session.and_then(|session| session.run.clone());
         self.switch_run_configs(selected);
     }
@@ -245,13 +333,16 @@ impl App {
         }
     }
 
-    /// 配置 `name` 的标签中程序还在运行时返回标签的下标。
-    fn running_config(&self, name: &str) -> Option<usize> {
+    /// 配置 `name` 的标签中程序还在运行时返回（标签在第几栏，在那一栏中的下标）。
+    fn running_config(&self, name: &str) -> Option<(usize, usize)> {
         if self.terminal.crashed {
             return None;
         }
-        self.terminal.tabs.iter().position(|tab| {
-            tab.ended.is_none() && tab.run.as_ref().is_some_and(|run| run.name == name)
+        let running =
+            |tab: &TermTab| tab.ended.is_none() && tab.run.as_ref().is_some_and(|r| r.name == name);
+        (0..self.terminal.group_count()).find_map(|at| {
+            let index = self.terminal.group_tabs(at).iter().position(running)?;
+            Some((at, index))
         })
     }
 
@@ -262,7 +353,14 @@ impl App {
 
     /// 运行当前选中的配置，已在运行时结束后重新运行；还没有配置时打开配置文件。
     pub(in crate::app) fn run_current_config(&mut self) {
-        self.reload_run_configs();
+        if self.remote_has_no_run_configs() {
+            return;
+        }
+        self.reload_run_configs_then(Self::run_loaded_config);
+    }
+
+    /// 运行刚读好的配置里当前选中的一个：第一次运行或内容变了时先询问。
+    fn run_loaded_config(&mut self) {
         let Some(config) = self.run.current().cloned() else {
             self.edit_run_configs();
             return;
@@ -321,6 +419,13 @@ impl App {
         if self.terminal.crashed {
             self.restart_terminal_tab();
         }
+        // 这个配置的标签在别的栏里：改用那一栏，在原来的标签里重新运行。
+        let has = |tab: &TermTab| tab.run.as_ref().is_some_and(|run| run.name == config.name);
+        let column = (0..self.terminal.group_count())
+            .find(|&at| self.terminal.group_tabs(at).iter().any(has));
+        if let Some(at) = column {
+            self.focus_terminal_group(at);
+        }
         let t = &mut self.terminal;
         let old = (t.tabs.iter().enumerate())
             .find(|(_, tab)| tab.run.as_ref().is_some_and(|run| run.name == config.name))
@@ -328,16 +433,21 @@ impl App {
         if let Some((index, id, true)) = old {
             t.active = index;
             t.tabs[index].rerun = true;
+            // 退出后按这一次的配置启动：配置文件在运行期间可能已修改。
+            t.tabs[index].run = Some(config);
             if let Some(client) = &t.client {
                 client.send(&ToHelper::Stop { tab: id });
             }
+            self.drop_other_tab_state();
             self.reveal_run_panel();
             return;
         }
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return;
         };
-        let env = environment(self.config.terminal_prompt != Some(false));
+        // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
+        let prompt = self.config.terminal_prompt != Some(false);
+        let env = environment(prompt, &super::python::TermPython::Found);
         let shell = self.config.terminal_shell.as_deref();
         let (launch, env) = run_launch(&config, &root, shell, cfg!(windows), env);
         let banner = banner(&config, launch_kind(&launch, cfg!(windows)));
@@ -353,18 +463,13 @@ impl App {
 
     /// 显示终端面板并启动辅助进程。焦点留在原处，不打断正在进行的编辑。
     fn reveal_run_panel(&mut self) {
-        let focus = self.focus;
-        if !self.terminal.open {
-            let empty = self.terminal.tabs.is_empty() && self.terminal.want.is_empty();
-            self.open_terminal_panel();
-            // 打开面板时放的默认标签不需要：要建的就是运行配置的标签。
-            if empty {
-                self.terminal.want.clear();
-                self.terminal.want_names.clear();
-                self.terminal.want_shells.clear();
-            }
+        self.ensure_terminal_panel_group();
+        self.reveal_terminal_dock(super::Dock::Primary);
+        self.set_terminal_open(true);
+        self.search_dialog.in_panel = false;
+        if self.terminal.height <= 0.0 {
+            self.terminal.height = super::DEFAULT_HEIGHT;
         }
-        self.focus = focus;
         self.start_terminal();
         self.terminal_activated();
         self.relayout();
@@ -373,33 +478,35 @@ impl App {
 
     /// 停止当前选中的配置，标签保留。
     pub(in crate::app) fn stop_current_config(&mut self) {
-        let Some(index) = (self.run.current()).and_then(|config| self.running_config(&config.name))
+        let Some((at, index)) =
+            (self.run.current()).and_then(|config| self.running_config(&config.name))
         else {
             return;
         };
-        let t = &mut self.terminal;
-        t.tabs[index].rerun = false;
-        t.tabs[index].stopped = true;
-        if let Some(client) = &t.client {
-            client.send(&ToHelper::Stop {
-                tab: t.tabs[index].id,
-            });
-        }
+        self.with_terminal_group(at, |app| {
+            let t = &mut app.terminal;
+            t.tabs[index].rerun = false;
+            t.tabs[index].stopped = true;
+            if let Some(client) = &t.client {
+                client.send(&ToHelper::Stop {
+                    tab: t.tabs[index].id,
+                });
+            }
+        });
     }
 
     /// 按下运行配置的按钮。
     pub(crate) fn press_run_button(&mut self, button: RunButton) {
         match button {
-            RunButton::Menu => {
-                self.reload_run_configs();
+            RunButton::Menu => self.reload_run_configs_then(|app| {
                 let hit = HeaderHit::Run(RunButton::Menu);
-                let menu = self.hits.terminal.iter().find(|(_, h)| *h == hit);
+                let menu = app.hits.terminal.iter().find(|(_, h)| *h == hit);
                 let Some(&(menu, _)) = menu else {
                     return;
                 };
                 let at = menu_below(menu);
-                self.open_button_menu(MenuButton::RunConfigs, MenuTarget::RunConfigs, at);
-            }
+                app.open_button_menu(MenuButton::RunConfigs, MenuTarget::RunConfigs, at);
+            }),
             RunButton::Start => self.run_current_config(),
             RunButton::Stop => self.stop_current_config(),
         }
@@ -413,22 +520,38 @@ impl App {
         }
     }
 
+    /// 打开的目录在远端主机上时提示没有运行配置并返回 `true`：配置中的命令只在本机的终端里运行。
+    fn remote_has_no_run_configs(&mut self) -> bool {
+        let remote = self.editor.root().is_some_and(winc_backend::is_remote);
+        if remote {
+            self.notify(NoticeKind::Warning, t!("terminal-run-remote"));
+        }
+        remote
+    }
+
     /// 打开运行配置文件，不存在时先用示例新建：这是唯一往项目里写文件的地方，由用户的操作触发。
     pub(in crate::app) fn edit_run_configs(&mut self) {
+        if self.remote_has_no_run_configs() {
+            return;
+        }
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return;
         };
         match create_run_configs(&root) {
             Ok(created) => {
                 self.open_path(&run_configs_path(&root));
-                self.reload_run_configs();
                 // 刚生成的命令来自 Winc，文件也已打开在用户面前。
-                if created {
-                    self.trust_run_configs();
-                }
+                self.reload_run_configs_then(move |app| {
+                    if created {
+                        app.trust_run_configs();
+                    }
+                });
             }
             Err(error) => {
-                self.notify(t!("terminal-run-create-failed", error = error.to_string()));
+                self.notify(
+                    NoticeKind::Error,
+                    t!("terminal-run-create-failed", error = error.to_string()),
+                );
             }
         }
     }
@@ -438,8 +561,7 @@ impl App {
         let path = self.editor.root().map(run_configs_path);
         let doc = self.editor.document(id).and_then(|doc| doc.path.as_ref());
         if doc.is_some_and(|doc| Some(doc) == path.as_ref()) {
-            self.reload_run_configs();
-            self.trust_run_configs();
+            self.reload_run_configs_then(Self::trust_run_configs);
         }
     }
 
@@ -466,7 +588,7 @@ impl App {
     /// 编号是 `id` 的运行配置标签的程序退出了：不在眼前时用标签上的小点提醒，失败时再提示一声。
     pub(super) fn run_tab_exited(&mut self, id: u16, code: i32) {
         let t = &mut self.terminal;
-        let seen = t.open && t.index_of(id) == Some(t.active);
+        let seen = t.group_shown(t.group_at) && t.index_of(id) == Some(t.active);
         let Some(tab) = t.by_id(id).filter(|tab| !tab.stopped && !seen) else {
             return;
         };
@@ -475,7 +597,10 @@ impl App {
         };
         tab.unseen = Some(code != 0);
         if code != 0 {
-            self.notify(t!("terminal-run-failed", name = name.as_str(), code = code));
+            self.notify(
+                NoticeKind::Error,
+                t!("terminal-run-failed", name = name.as_str(), code = code),
+            );
         }
     }
 
@@ -505,6 +630,8 @@ impl super::TerminalPanel {
         self.run_queue.len()
     }
 }
+
+mod script;
 
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,9 @@ use winc_editor::symbols::SymbolKind;
 use winc_i18n::t;
 
 use super::*;
-use crate::app::{Focus, OUTLINE_GAP, OutlineEmpty, OutlineTarget, outline_has_children};
+use crate::app::{
+    Focus, OUTLINE_GAP, OUTLINE_TOP, OutlineEmpty, OutlineTarget, outline_has_children,
+};
 use crate::icons::SymbolGlyph;
 use crate::layout::tree_row_slot;
 use crate::theme::{BUTTON_SMALL, TREE_INDENT};
@@ -35,14 +37,14 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     }
     app.sync_outline(std::time::Instant::now());
     app.reveal_outline_current();
-    let p = app.palette;
+    let p = &*app.palette;
     let clip = app.layout.sidebar.intersect(section);
     // 文件树滚到底时最后几行延伸到大纲下方：先铺侧栏底色遮住它们，再画分隔线。
-    frame.rect_clipped(section, p.sidebar_bg, 0.0, clip);
+    frame.surface_clipped(section, 0.0, p.sidebar_bg, clip);
     frame.rect_clipped(
         Rect::new(section.x, section.y, section.w, 1.0),
-        p.separator,
         0.0,
+        p.separator,
         clip,
     );
     let mut hits = Vec::new();
@@ -50,9 +52,9 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     let header = app.outline_header();
     let band = Rect::new(
         header.x + 8.0,
-        header.y + OUTLINE_GAP,
+        header.y + OUTLINE_TOP,
         (header.w - 16.0).max(0.0),
-        (header.h - 2.0 * OUTLINE_GAP).max(0.0),
+        (header.h - OUTLINE_TOP - OUTLINE_GAP).max(0.0),
     );
     let fold = (app.panels.outline.open && !app.panels.outline.items.is_empty()).then(|| {
         let y = band.y + (band.h - BUTTON_SMALL) / 2.0;
@@ -65,7 +67,7 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     let hovered = app.pointer.hover == Hover::Outline(OutlineTarget::Header);
     if hovered {
         let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, p.hover, RADIUS_ROW, clip);
+        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
     }
     let cy = band.y + band.h / 2.0;
     // 箭头随展开的进度从朝右转到朝下。
@@ -116,7 +118,7 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
 
 /// 绘制标题行右端的「全部折叠」（有展开着的符号时）或「全部展开」按钮。
 fn draw_fold_all(app: &App, frame: &mut Frame<'_>, button: Rect, clip: Rect) {
-    let p = app.palette;
+    let p = &*app.palette;
     let hovered = app.pointer.hover == Hover::Outline(OutlineTarget::FoldAll);
     draw_button(frame, p, button, clip, hovered, false);
     let color = if hovered { p.text } else { p.text_muted };
@@ -137,7 +139,7 @@ fn draw_rows(
     list: Rect,
     hits: &mut Vec<(Rect, OutlineTarget)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let layout = app.outline_layout();
     let rows = &layout.rows;
     let content = (rows.len() + 1) as f32 * TREE_ROW - layout.hidden;
@@ -147,6 +149,7 @@ fn draw_rows(
         .scroll
         .clamp(0.0, (content - list.h).max(0.0));
     app.panels.outline.scroll = scroll;
+    let scroll = drawn_scroll(scroll);
     let highlight = app.outline_highlight(&app.outline_rows());
     let focused = app.focus == Focus::Outline;
     let items = &app.panels.outline.items;
@@ -171,7 +174,7 @@ fn draw_rows(
             row.h - 2.0,
         );
         if let Some(color) = row_color(p, highlight == Some(i), focused, hovered) {
-            frame.rect_clipped(pill, color, RADIUS_ROW, clip);
+            frame.rect_clipped(pill, RADIUS_ROW, color, clip);
         }
 
         let indent = row.x + INDENT;
@@ -179,7 +182,7 @@ fn draw_rows(
         // 缩进参考线：每级一条，位于上级箭头的正下方，相邻行的参考线连成竖线。
         for level in 0..symbol.depth {
             let x = (indent + level as f32 * TREE_INDENT + 4.0).round();
-            frame.rect_clipped(Rect::new(x, row.y, 1.0, row.h), p.indent_guide, 0.0, clip);
+            frame.rect_clipped(Rect::new(x, row.y, 1.0, row.h), 0.0, p.indent_guide, clip);
         }
         let x = indent + symbol.depth as f32 * TREE_INDENT;
         // 箭头在行内，先于整行记下：命中时按记下的先后取第一个。
@@ -205,7 +208,7 @@ fn draw_rows(
         if pages && symbol.line != usize::MAX {
             let number = (symbol.line + 1).to_string();
             let size = app.fonts.ui_small;
-            let x = right - frame.measure(FontKind::Ui, size, &number);
+            let x = right - frame.measure(Font::ui(size), &number);
             label(frame, app, size, (x, row), &number, p.text_muted, clip);
             right = x - 8.0;
         }
@@ -225,11 +228,11 @@ fn draw_rows(
     draw_scrollbar(app, frame, ScrollArea::Outline, 0, list, scroll, content);
 }
 
-/// 返回符号种类的图标和颜色。
+/// 返回符号种类的图标和颜色，大纲和符号列表共用。
 ///
 /// 颜色取语法高亮的颜色（函数用函数色、类型用内建类型色……），与编辑区里同类名字的颜色一致；
 /// 标题和小节不是代码里的名字，用次要色。
-fn symbol_look(p: &Palette, kind: SymbolKind) -> (SymbolGlyph, Color) {
+pub(in crate::view) fn symbol_look(p: &Palette, kind: SymbolKind) -> (SymbolGlyph, Color) {
     match kind {
         SymbolKind::Function | SymbolKind::Method => (SymbolGlyph::Cube, p.syntax_function),
         SymbolKind::Type => (SymbolGlyph::Card, p.syntax_builtin),

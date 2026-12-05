@@ -10,6 +10,7 @@ use std::sync::mpsc::Sender;
 use winc_i18n::t;
 
 use super::form::FormKind;
+use crate::app::NoticeKind;
 use crate::app::lifecycle::notice::NoticeAction;
 use crate::app::{App, Focus, TextField, UserEvent};
 use crate::askpass::{CONFIRMED, InputKind, Listener, Prompt, Question, host_of};
@@ -75,6 +76,40 @@ impl QuestionView {
         }
     }
 
+    /// 返回「与指定版本比较」对话框的内容：提交 `commit` 的提交号和一个输入框。
+    pub(super) fn compare_revision(commit: &str) -> Self {
+        Self {
+            title: t!("git-compare-revision-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: vec![QuestionValue {
+                label: t!("git-compare-commit"),
+                text: commit.to_owned(),
+                mono: true,
+            }],
+            inputs: vec![QuestionInput {
+                label: t!("git-compare-with"),
+                placeholder: t!("git-go-to-placeholder"),
+            }],
+            confirm: t!("git-compare-button"),
+        }
+    }
+
+    /// 返回给一组目录起名的对话框内容：一个输入框。
+    pub(super) fn rename_group() -> Self {
+        Self {
+            title: t!("workspace-group-rename-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: Vec::new(),
+            inputs: vec![QuestionInput {
+                label: t!("workspace-group-rename-label"),
+                placeholder: t!("workspace-group-rename-placeholder"),
+            }],
+            confirm: t!("workspace-group-rename-button"),
+        }
+    }
+
     /// 返回「按路径筛选」对话框的内容：一个输入框。
     pub(super) fn log_path() -> Self {
         Self {
@@ -87,6 +122,21 @@ impl QuestionView {
                 placeholder: t!("git-log-path-placeholder"),
             }],
             confirm: t!("git-log-path-button"),
+        }
+    }
+
+    /// 返回手动添加仓库的对话框内容：一个路径输入框。
+    pub(super) fn add_repository() -> Self {
+        Self {
+            title: t!("git-repository-add-title").to_owned(),
+            message: None,
+            message_lines: 0,
+            values: Vec::new(),
+            inputs: vec![QuestionInput {
+                label: t!("git-repository-add-label"),
+                placeholder: t!("git-repository-add-placeholder"),
+            }],
+            confirm: t!("git-repository-add-button"),
         }
     }
 
@@ -270,15 +320,39 @@ pub(in crate::app) enum Asker {
 }
 
 /// 开始接收第 `id` 个操作的输入请求：写入 `questions` 并唤醒界面线程。
+///
+/// `remember` 表示设置允许记住密码；系统没有可用的凭据存储时不提供。在后台线程中调用。
 pub(super) fn listen(
     proxy: WindowProxy,
     questions: Sender<(u64, Question)>,
     id: u64,
+    remember: bool,
 ) -> Option<Listener> {
-    Listener::bind(move |question| {
-        let _ = questions.send((id, question));
-        let _ = proxy.send_event(UserEvent::GitQuestion);
-    })
+    Listener::bind(
+        remember && crate::credentials::available(),
+        move |question| {
+            let _ = questions.send((id, question));
+            let _ = proxy.send_event(UserEvent::GitQuestion);
+        },
+    )
+}
+
+/// 开始只提供已保存凭据的端点，用于无人值守的操作：输入请求一律按取消答复。
+///
+/// 在后台线程中调用。
+pub(super) fn listen_unattended(remember: bool) -> Option<Listener> {
+    (remember && crate::credentials::available())
+        .then(|| Listener::bind(true, drop))
+        .flatten()
+}
+
+/// 在后台线程中删除全部已保存的凭据。
+pub(in crate::app) fn forget_credentials() {
+    let _ = std::thread::Builder::new()
+        .name("winc-credentials".into())
+        .spawn(|| {
+            crate::credentials::forget_all();
+        });
 }
 
 impl App {
@@ -306,11 +380,16 @@ impl App {
 
     /// 答复来自 `asker` 的输入请求，规则见 [`App::open_git_question`]。
     pub(in crate::app) fn open_question(&mut self, asker: Asker, question: Question) {
-        let Question { prompt, reply } = question;
-        if let Prompt::Password { server, .. } = &prompt
-            && let Some((known, password)) = self.git.branch.password.take()
-            && known == *server
-        {
+        let Question {
+            prompt,
+            reply,
+            remember,
+        } = question;
+        // 只答复填写它的那个来源：Git 操作和远端连接各问各的，提示的文字来自对方的服务器。
+        let stored = |(from, known, _): &mut (Asker, String, String)| {
+            *from == asker && matches!(&prompt, Prompt::Password { server, .. } if known == server)
+        };
+        if let Some((_, _, password)) = self.git.branch.password.take_if(stored) {
             let _ = reply.send(password);
             return;
         }
@@ -335,6 +414,10 @@ impl App {
             | Prompt::HostKey { .. } => (TextField::masked(), DialogPart::Branch),
         };
         self.git.branch.asking = Some((asker, reply));
+        // 登录密码默认不记住；同一次连接中勾选过的，再次询问时保持勾选。
+        let checked = !matches!(prompt, Prompt::SshPassword { .. }) || self.remote_password_kept();
+        let offered = remember.is_some();
+        self.git.branch.remember = remember;
         // 远端仓库的操作提出的请求：答复会发到那台主机上，对话框标明它。
         let origin = match asker {
             Asker::Git(_) => (self.git.root.as_deref())
@@ -343,6 +426,17 @@ impl App {
             Asker::Remote => None,
         };
         self.show_form_dialog(FormKind::Question(prompt, origin), name, focus);
+        // 「记住密码」借用 `checkout` 一项：HTTP(S) 密码默认勾选，SSH 登录密码见 `checked`。
+        if let Some(dialog) = &mut self.overlays.form_dialog {
+            dialog.checkout = offered && checked;
+        }
+    }
+
+    /// 当前的询问对话框是否提供「记住密码」。
+    pub(in crate::app) fn question_remembers(&self) -> bool {
+        let asking = (self.overlays.form_dialog.as_ref())
+            .is_some_and(|dialog| matches!(dialog.kind, FormKind::Question(..)));
+        asking && self.git.branch.remember.is_some()
     }
 
     /// 提交询问对话框。
@@ -367,7 +461,22 @@ impl App {
                 return;
             }
             let password = dialog.second.text().replace(['\r', '\n'], "");
-            self.git.branch.password = Some((server.clone(), password));
+            let asker = self.git.branch.asking.as_ref().map(|(asker, _)| *asker);
+            self.git.branch.password = asker.map(|asker| (asker, server.clone(), password));
+        }
+        // 远程连接的登录密码：勾选「记住密码」时记下，连接成功后保存。
+        let login = match (prompt, &self.git.branch.asking) {
+            (Prompt::SshPassword { account, host }, Some((Asker::Remote, _))) => {
+                Some(format!("{account}@{host}"))
+            }
+            _ => None,
+        };
+        let chosen = self.git.branch.remember.is_some() && dialog.checkout;
+        if let Some(flag) = self.git.branch.remember.take() {
+            flag.store(dialog.checkout, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(login) = login {
+            self.keep_remote_password(login, &answer, chosen);
         }
         let asker = self.git.branch.asking.take().map(|(asker, reply)| {
             let _ = reply.send(answer);
@@ -385,6 +494,7 @@ impl App {
     /// 取消一次即取消整件事：`ssh` 在一次询问没有答复后会再问（口令默认问三次）。连接远端
     /// 主机时直接中止连接；Git 操作此后的询问不再弹出（见 [`App::open_git_question`]）。
     pub(super) fn decline_git_question(&mut self) {
+        self.git.branch.remember = None;
         match self.git.branch.asking.take() {
             Some((Asker::Git(_), _)) => self.git.branch.declined = true,
             Some((Asker::Remote, _)) => self.cancel_remote(),
@@ -402,6 +512,7 @@ impl App {
 
     /// 连接结束时调用：关闭未答复的对话框，不按用户取消处理。
     pub(in crate::app) fn end_remote_questions(&mut self) {
+        (self.git.branch.password).take_if(|(asker, ..)| *asker == Asker::Remote);
         self.end_questions(Asker::Remote);
     }
 
@@ -414,16 +525,26 @@ impl App {
             .is_some_and(|(at, _)| *at == asker)
         {
             self.git.branch.asking = None;
+            self.git.branch.remember = None;
             self.close_form_dialog();
         }
     }
 
-    /// 报告操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看完整输出的按钮。
-    pub(in crate::app) fn report_git_failure(&mut self, what: &str, message: String) {
+    /// 报告在仓库 `root` 中的操作失败：用户取消输入时提示已取消，否则显示 `message` 并提供查看
+    /// 完整输出的按钮；因仓库的配置不可信而被拒绝时改为提供信任的按钮。
+    pub(in crate::app) fn report_git_failure(
+        &mut self,
+        root: Option<&Path>,
+        what: &str,
+        message: String,
+    ) {
         if mem::take(&mut self.git.branch.declined) {
             self.flash(t!("git-op-canceled", what = what));
         } else {
-            self.notify_with(message, NoticeAction::GitOutput);
+            let action = self
+                .git_trust_action(root)
+                .unwrap_or(NoticeAction::GitOutput);
+            self.notify_with(NoticeKind::Error, message, action);
         }
     }
 

@@ -35,8 +35,7 @@ impl App {
                 if self.git.commit.selected.is_none()
                     && let Some(first) = self.commit_files().into_iter().next()
                 {
-                    let compare = self.commit_compare_for(&first);
-                    self.select_commit_file(first, compare);
+                    self.select_commit_file(first);
                 }
             }
             Key::Named(NamedKey::Escape) => {

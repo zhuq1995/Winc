@@ -25,6 +25,8 @@ impl App {
             Focus::GlobalInclude => Some(&mut self.panels.global.include),
             Focus::GlobalExclude => Some(&mut self.panels.global.exclude),
             Focus::Picker => Some(&mut self.overlays.picker.input),
+            Focus::SearchDialog => Some(&mut self.search_dialog.query),
+            Focus::SearchMask => Some(&mut self.search_dialog.mask),
             Focus::Setting => self.settings.editing.as_mut().map(|(_, field)| field),
             Focus::KeySearch => Some(&mut self.settings.keys_query),
             Focus::SettingsSearch => Some(&mut self.settings.search),
@@ -37,8 +39,10 @@ impl App {
             Focus::TerminalFind => self.terminal.find.as_mut().map(|f| &mut f.field),
             Focus::TerminalRename => self.terminal.rename.as_mut().map(|(_, field)| field),
             Focus::Editor
+            | Focus::GitPanel
             | Focus::Tree
             | Focus::Results
+            | Focus::SearchDock
             | Focus::Settings
             | Focus::CommitList
             | Focus::Outline
@@ -64,12 +68,24 @@ impl App {
                 Focus::GlobalQuery | Focus::GlobalInclude | Focus::GlobalExclude => {
                     self.global_changed(false);
                 }
+                Focus::SearchDialog | Focus::SearchMask => self.search_dialog_changed(false),
                 Focus::Picker => self.picker_refresh(),
+                Focus::Prompt
+                    if self.panels.name_input.is_none()
+                        && self.bars.prompt_kind == PromptKind::GoTo =>
+                {
+                    let input = self.bars.goto_input.as_ref();
+                    let target = input.and_then(|f| winc_editor::goto::parse_position(f.text()));
+                    self.preview_goto(target);
+                }
                 Focus::Setting => self.settings_live_font(),
                 Focus::LogFilter => self.log_filter_changed(),
                 Focus::TerminalFind => self.terminal_find_changed(),
                 Focus::SettingsSearch => self.settings_search_changed(),
-                Focus::Dialog => self.refresh_push_list(),
+                Focus::Dialog => {
+                    self.refresh_transfer_list();
+                    self.refresh_clone_check();
+                }
                 // 筛选后列表变短，滚动位置回到顶部。
                 Focus::KeySearch => {
                     self.settings.scroll = 0.0;

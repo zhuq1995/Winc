@@ -2,6 +2,58 @@
 
 use super::*;
 
+impl Setting {
+    /// 是否为填写的文本（程序路径、列表、接口地址、模型名、密钥）：没有可选的菜单，始终绘制为
+    /// 输入框。
+    pub fn is_text_field(self) -> bool {
+        matches!(
+            self,
+            Setting::GitPath | Setting::LatexPath | Setting::EditorRulers | Setting::FilesExclude
+        ) || self.is_ai_text()
+    }
+
+    /// 是否为调用模型的一项文本设置：接口地址、模型名或密钥。
+    pub fn is_ai_text(self) -> bool {
+        matches!(
+            self,
+            Setting::AiBaseUrl | Setting::AiModel | Setting::AiApiKey
+        )
+    }
+}
+
+/// 设置项右边的控件种类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingControl {
+    /// 字体名输入框。
+    Font,
+    /// 加减数值。
+    Stepper,
+    /// 外观（跟随系统、浅色、深色）的缩略图，在名称右边。
+    Themes,
+    /// 一排主题缩略图，在名称下面。
+    ThemeList,
+    /// 开关。
+    Switch,
+    /// 格式化工具、默认 shell：点击后弹出菜单的值；选择「自定义命令…」时换成比字体名输入框
+    /// 更宽的输入框。
+    Command,
+    /// 组下方的文字按钮（「添加语言…」）。
+    Action,
+    /// 点击后弹出菜单的值，显示当前选择（如「语言」「排除的语言」）。
+    Choice,
+    /// 「快捷键」页的搜索框；不按设置行排列，整页单独布局（[`KeysLayout`]）。
+    Search,
+    /// 「关于」页顶部的产品信息：图标、名称和版本号，水平居中，没有左侧的名称；点击版本号复制
+    /// （见 [`ProductParts`]）。
+    Product,
+    /// 只读的主题配色预览。
+    Preview,
+    /// 右侧一段链接文字，后跟外链箭头；点击后在浏览器中打开。
+    Link,
+    /// 右侧的按钮（「检查更新」）。
+    Button,
+}
+
 /// 返回字体输入框 `control` 右端下拉按钮的位置。
 pub(crate) fn font_menu_button(control: Rect) -> Rect {
     const WIDTH: f32 = 26.0;
@@ -27,7 +79,11 @@ pub(super) fn control_rect(setting: Setting, row: Rect, editing: bool) -> Rect {
         }
         // 格式化命令带参数，编辑时换成更宽的输入框；其余命令编辑时宽度不变。
         SettingControl::Command
-            if editing && matches!(setting, Setting::FormatCommand(_) | Setting::FixCommand(_)) =>
+            if editing
+                && matches!(
+                    setting,
+                    Setting::FormatCommand(_) | Setting::FixCommand(_) | Setting::LspCommand(_)
+                ) =>
         {
             (SETTINGS_COMMAND_W, SETTINGS_CONTROL_H)
         }
@@ -35,7 +91,7 @@ pub(super) fn control_rect(setting: Setting, row: Rect, editing: bool) -> Rect {
             (SETTINGS_CHOICE_W, SETTINGS_CONTROL_H)
         }
         // 产品信息铺满整行。
-        SettingControl::Product => return row,
+        SettingControl::Product | SettingControl::Preview => return row,
         SettingControl::Button => (SETTINGS_BUTTON_W, SETTINGS_CONTROL_H),
         SettingControl::Switch => (SETTINGS_SWITCH_W, SETTINGS_SWITCH_H),
         SettingControl::Stepper => (SETTINGS_STEP_W * 2.0 + SETTINGS_VALUE_W, SETTINGS_CONTROL_H),
@@ -98,7 +154,7 @@ impl StepperParts {
 ///
 /// 浅色、深色两组用同一个格子，上下两组的缩略图对齐。
 pub const THEME_COLUMNS: usize = 4;
-/// 主题缩略图之间横竖的间距（逻辑像素，经验值）：留出能分清两张缩略图的缝，同时保证一行
+/// 主题缩略图之间横竖的间距（逻辑像素）：留出能分清两张缩略图的缝，同时保证一行
 /// 装得下 `THEME_COLUMNS` 张。
 pub(super) const THEME_GRID_GAP: f32 = 14.0;
 /// 主题缩略图和组上下边的距离（逻辑像素）：与行内控件的 `SETTINGS_INSET` 相仿，组的上沿不贴
@@ -112,6 +168,26 @@ pub(super) fn theme_tile_size(width: f32) -> (f32, f32) {
     let columns = THEME_COLUMNS as f32;
     let w = ((width - (columns - 1.0) * THEME_GRID_GAP) / columns).floor();
     (w, (w * 0.625).round() + THEME_NAME_H)
+}
+
+/// 宽 `width` 的格子排下 `count` 张主题缩略图时整组的高度（逻辑像素），含上下的留白。
+pub(super) fn theme_grid_height(count: usize, width: f32) -> f32 {
+    let rows = count.div_ceil(THEME_COLUMNS) as f32;
+    let tile = theme_tile_size(width);
+    rows * tile.1 + (rows - 1.0) * THEME_GRID_GAP + THEME_GRID_PAD * 2.0
+}
+
+/// 返回主题一行中 `(x, y)` 处的缩略图。
+pub(super) fn theme_part(
+    row: &SettingRow,
+    themes: &Themes,
+    x: f32,
+    y: f32,
+) -> Option<SettingsPart> {
+    let dark = row.setting == Setting::DarkTheme;
+    (0..themes.list(dark).len())
+        .find(|&i| theme_tile(row.control, i).contains(x, y))
+        .map(|i| SettingsPart::NamedTheme(dark, i))
 }
 
 /// 返回主题格子 `control` 里第 `index` 张缩略图（从 0 起，连同下方一行名称）占的区域。
@@ -146,4 +222,32 @@ pub fn theme_segment(control: Rect, index: usize) -> Rect {
         SETTINGS_SEGMENT_W[index],
         control.h - 4.0,
     )
+}
+
+/// 返回一行中说明文字可用的宽度（逻辑像素）：从名称的左缘到控件左侧，留出 16 的间隔。
+pub fn description_room(row: Rect, control: Rect) -> f32 {
+    (control.x - row.x - SETTINGS_INSET - 16.0).max(0.0)
+}
+
+/// 把 `setting` 的说明 `text` 按宽度 `room` 折成多行，最多 [`SETTINGS_DESC_LINES`] 行。
+/// 放不下时最后一行是剩下的全部文字，由绘制时在末尾截短。
+///
+/// 「软件更新」一行下方是单行的更新状态，不折行。
+pub fn description_lines<'a>(
+    setting: Setting,
+    text: &'a str,
+    room: f32,
+    measure: &mut dyn FnMut(&str) -> f32,
+) -> Vec<&'a str> {
+    if setting == Setting::Updates {
+        return vec![text];
+    }
+    let mut lines = crate::layout::wrap_text(text, room, measure);
+    if lines.len() > SETTINGS_DESC_LINES {
+        // 各行都是 `text` 的子串：最后一行从它在 `text` 中的位置一直取到末尾。
+        let start = lines[SETTINGS_DESC_LINES - 1].as_ptr() as usize - text.as_ptr() as usize;
+        lines.truncate(SETTINGS_DESC_LINES - 1);
+        lines.push(&text[start..]);
+    }
+    lines
 }

@@ -4,14 +4,13 @@
 //! 卡片分标题行（名字、发起查找的文件、数量）、列表（文件图标、文件名、行号和该行代码，名字铺
 //! 查找结果的琥珀色底）和底栏（选中项的完整路径和行号）。
 //!
-//! 出现时从名字那一侧滑出并淡入，关掉时原地淡出（`Picker::places_in`、`Picker::places_out`）；选择、
-//! 筛选、滚动和键盘操作与快速打开面板共用（`picker_*`），这里只负责绘制。
+//! 出现时从名字那一侧滑出并淡入，关掉时原地淡出（`Picker::places_in`、`Picker::places_out`）；
+//! 选择、筛选、滚动和键盘操作与快速打开面板共用（`picker_*`），这里只负责绘制。
 
 use std::fmt::Write as _;
 
-use winc_core::text;
 use winc_i18n::t;
-use winc_syntax::{LineState, TokenKind, detect, highlight_line};
+use winc_syntax::{LineState, TokenKind, highlight_text};
 
 use super::*;
 use crate::app::editor::definition::{Place, Places, PlacesKind};
@@ -28,7 +27,7 @@ const CODE_ALPHA: f32 = 0.72;
 const SLIDE: f32 = 4.0;
 
 /// 绘制浮窗所需的内容：打开时取自快速打开面板的状态，淡出时取自关掉那一刻保存下来的状态。
-pub(super) struct PlacesView<'a> {
+pub(in crate::view) struct PlacesView<'a> {
     places: &'a Places,
     /// 筛选后留下的条目在 `places.items` 中的序号。
     hits: &'a [usize],
@@ -44,6 +43,25 @@ pub(super) struct PlacesView<'a> {
 }
 
 impl<'a> PlacesView<'a> {
+    /// 列出 `places` 中 `hits` 各条的列表，没有筛选文字。
+    pub(in crate::view) fn of(
+        places: &'a Places,
+        hits: &'a [usize],
+        selected: usize,
+        hovered: Option<usize>,
+        scroll: f32,
+    ) -> PlacesView<'a> {
+        PlacesView {
+            places,
+            hits,
+            selected,
+            hovered,
+            scroll,
+            filter: "",
+            caret: false,
+        }
+    }
+
     /// 打开中的浮窗。
     fn live(app: &'a App) -> Option<PlacesView<'a>> {
         Some(PlacesView {
@@ -108,7 +126,7 @@ fn slid(rect: Rect, above: bool, away: f32) -> Rect {
 
 /// 绘制位置浮窗的内容（标题行、分隔线、结果列表和底栏），返回筛选文字的光标矩形。
 fn draw_places(app: &App, frame: &mut Frame<'_>, rect: Rect, view: &PlacesView) -> Option<Rect> {
-    let p = app.palette;
+    let p = &*app.palette;
     let parts = PickerParts::places(rect);
     draw_card(frame, p, rect, RADIUS_BAR, p.popup_bg);
 
@@ -117,7 +135,7 @@ fn draw_places(app: &App, frame: &mut Frame<'_>, rect: Rect, view: &PlacesView) 
         return caret;
     }
     let line = |y: f32| Rect::new(rect.x + 1.0, y, rect.w - 2.0, 1.0);
-    frame.rect_clipped(line(parts.bar.bottom()), p.separator, 0.0, rect);
+    frame.rect_clipped(line(parts.bar.bottom()), 0.0, p.separator, rect);
 
     let list = parts.list;
     if view.hits.is_empty() {
@@ -130,7 +148,7 @@ fn draw_places(app: &App, frame: &mut Frame<'_>, rect: Rect, view: &PlacesView) 
     }
 
     if parts.footer.h > 0.0 {
-        frame.rect_clipped(line(parts.footer.y), p.separator, 0.0, rect);
+        frame.rect_clipped(line(parts.footer.y), 0.0, p.separator, rect);
         let selected = view
             .hits
             .get(view.selected)
@@ -157,7 +175,7 @@ fn draw_header(
     parts: &PickerParts,
     view: &PlacesView,
 ) -> Option<Rect> {
-    let (p, bar, places) = (app.palette, parts.bar, view.places);
+    let (p, bar, places) = (&*app.palette, parts.bar, view.places);
 
     // 数量按用法计（同一行的几处合并成一项，但都算上）；筛选时显示「剩下的 / 全部」。
     let weight = |place: &Place| place.marks.len().max(1);
@@ -173,7 +191,7 @@ fn draw_header(
             .sum();
         format!("{shown} / {}", places.kind.count(total))
     };
-    let count_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &count);
+    let count_w = frame.measure(Font::ui(app.fonts.ui_small), &count);
     let count_x = bar.right() - PICKER_ICON_X - count_w;
     ui_text_small(frame, app, count_x, bar, &count, p.text_dim, bar);
 
@@ -184,16 +202,16 @@ fn draw_header(
     } else {
         let max = (bar.w * 0.3).max(60.0);
         let text = ellipsize(frame, view.filter, app.fonts.ui, max);
-        let text_w = frame.measure(FontKind::Ui, app.fonts.ui, &text);
+        let text_w = frame.measure(Font::ui(app.fonts.ui), &text);
         let pill_w = 26.0 + text_w + 10.0;
         let pill = Rect::new(count_x - 12.0 - pill_w, bar.y + 7.0, pill_w, bar.h - 14.0);
-        frame.rect_clipped(pill, p.selected_inactive, pill.h / 2.0, bar);
+        frame.rect_clipped(pill, pill.h / 2.0, p.selected_inactive, bar);
         let glass = (pill.x + 13.0, pill.y + pill.h / 2.0);
         icons::magnifier(frame, glass, p.text_dim, bar);
         let end = ui_text(frame, app, pill.x + 22.0, pill, &text, p.text, bar);
         let cursor = Rect::new(end + 1.0, pill.y + 4.0, 1.5, pill.h - 8.0);
         if view.caret {
-            frame.rect_clipped(cursor, p.caret, 0.0, bar);
+            frame.rect_clipped(cursor, 0.0, p.caret, bar);
         }
         if app.focus == Focus::Picker {
             caret = Some(cursor);
@@ -208,6 +226,7 @@ fn draw_header(
         PlacesKind::Usages => (places.name.as_str(), t!("editor-places-usages-suffix")),
         PlacesKind::Definitions => (places.name.as_str(), t!("editor-places-definitions-suffix")),
         PlacesKind::Bookmarks => (t!("editor-places-bookmarks"), ""),
+        PlacesKind::Search => (places.name.as_str(), ""),
     };
     let title = ellipsize(frame, title, app.fonts.ui, (clip.right() - x) * 0.5);
     x = ui_text(frame, app, x, bar, &title, p.text, clip);
@@ -222,8 +241,13 @@ fn draw_header(
 }
 
 /// 绘制列表中可见的几行：文件图标、文件名与行号、那一行的代码。
-fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &PlacesView) {
-    let (p, list, scroll) = (app.palette, parts.list, view.scroll);
+pub(in crate::view) fn draw_rows(
+    app: &App,
+    frame: &mut Frame<'_>,
+    parts: &PickerParts,
+    view: &PlacesView,
+) {
+    let (p, list, scroll) = (&*app.palette, parts.list, drawn_scroll(view.scroll));
     let rows: Vec<(usize, &Place)> = parts
         .visible(scroll, view.hits.len())
         .filter_map(|i| Some((i, view.places.items.get(*view.hits.get(i)?)?)))
@@ -243,10 +267,10 @@ fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &Place
     let widest = view.places.widest_label(sizes, |items| {
         items.iter().fold(0.0, |widest: f32, place| {
             let name = if bookmarks { "" } else { file_name(place) };
-            let name_w = frame.measure(FontKind::Ui, app.fonts.ui, name);
+            let name_w = frame.measure(Font::ui(app.fonts.ui), name);
             let gap = if name.is_empty() { 0.0 } else { 6.0 };
             line_of(&mut number, place);
-            let line_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &number);
+            let line_w = frame.measure(Font::ui(app.fonts.ui_small), &number);
             widest.max(name_w + gap + line_w)
         })
     });
@@ -257,9 +281,9 @@ fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &Place
         let clip = row.intersect(list);
         let selected = i == view.selected;
         if selected {
-            frame.rect_clipped(row.inset(6.0, 1.0), p.selected, RADIUS_ROW, clip);
+            frame.rect_clipped(row.inset(6.0, 1.0), RADIUS_ROW, p.selected, clip);
         } else if view.hovered == Some(i) {
-            frame.rect_clipped(row.inset(6.0, 1.0), p.hover, RADIUS_ROW, clip);
+            frame.rect_clipped(row.inset(6.0, 1.0), RADIUS_ROW, p.hover, clip);
         }
 
         let cy = icon_center_y(app, row, app.fonts.ui);
@@ -273,7 +297,7 @@ fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &Place
         let label_clip =
             Rect::new(row.x, row.y, code_x - CODE_GAP / 2.0 - row.x, row.h).intersect(clip);
         let room = label_clip.right() - (row.x + PICKER_TEXT_X);
-        let line_w = frame.measure(FontKind::Ui, app.fonts.ui_small, line);
+        let line_w = frame.measure(Font::ui(app.fonts.ui_small), line);
         let name = ellipsize(frame, name, app.fonts.ui, (room - line_w - 6.0).max(0.0));
         let color = if selected { p.text } else { p.text_muted };
         let mut x = ui_text(
@@ -290,8 +314,9 @@ fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &Place
         }
         ui_text_small(frame, app, x, row, line, p.text_dim, label_clip);
 
-        let code = Rect::new(code_x, row.y, row.right() - 12.0 - code_x, row.h).intersect(clip);
-        draw_code(app, frame, place, code);
+        // 按整行排版，再裁到可见的部分。
+        let code = Rect::new(code_x, row.y, row.right() - 12.0 - code_x, row.h);
+        frame.within(clip, |frame| draw_code(app, frame, place, code));
     }
 }
 
@@ -300,45 +325,73 @@ fn draw_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts, view: &Place
 ///
 /// 一行放不下时从左边截掉一些（前面加「…」），保证名字露在可见范围内。
 fn draw_code(app: &App, frame: &mut Frame<'_>, place: &Place, area: Rect) {
-    if area.w <= 0.0 {
-        return;
-    }
-    let p = app.palette;
+    draw_code_with(app, frame, place, area, CODE_ALPHA);
+}
+
+/// 与 [`draw_code`] 相同，语法颜色的不透明度为 `alpha`；语言和行首的高亮状态见
+/// [`App::place_highlight`]。
+pub(in crate::view) fn draw_code_with(
+    app: &App,
+    frame: &mut Frame<'_>,
+    place: &Place,
+    area: Rect,
+    alpha: f32,
+) {
+    let highlight = app.place_highlight(&place.path, place.line);
+    draw_code_from(app, frame, place, (area, None), alpha, highlight);
+}
+
+/// 与 [`draw_code_with`] 相同，按语言 `language` 从行首状态 `state` 开始着色，返回下一行行首的
+/// 状态：连续绘制几行时依次传下去，跨行的结构（块注释、Vue 的 `<script>`）中的行也能着色。
+///
+/// `scroll` 为横向滚动量（逻辑像素）：给出时整行左移这么多，不再为露出匹配而省略行首。
+pub(in crate::view) fn draw_code_from(
+    app: &App,
+    frame: &mut Frame<'_>,
+    place: &Place,
+    (area, scroll): (Rect, Option<f32>),
+    alpha: f32,
+    (language, state): (&'static winc_syntax::Language, LineState),
+) -> LineState {
     let chars: Vec<char> = place.preview.chars().collect();
     let mut tokens = Vec::new();
-    highlight_line(
-        detect(file_name(place)),
-        &chars,
-        LineState::Normal,
-        &mut tokens,
-    );
+    let next = highlight_text(language, &place.preview, state, &mut tokens);
+    if area.w <= 0.0 {
+        return next;
+    }
+    let p = &*app.palette;
 
     let cell = app.metrics.cell;
     let fit = (area.w / cell).floor() as usize;
     let skip = match place.marks.first() {
+        Some(_) if scroll.is_some() => 0,
         Some(mark) if mark.end + 2 > fit => (mark.end + 4).saturating_sub(fit).min(mark.start),
         _ => 0,
     };
+    let origin = area.x - scroll.unwrap_or(0.0);
     let (ascent, descent) = (app.metrics.mono.ascent, app.metrics.mono.descent);
     let baseline = (area.y + (area.h - (ascent + descent)) / 2.0 + ascent).round();
     let size = app.fonts.code;
+    let italic_comments = app.italic_comments();
 
     // 先排好每个字符的位置（格），再绘制名字的底色，最后绘制字。
     let lead = usize::from(skip > 0);
     let mut cells = lead;
+    let widths = loose_cells(&chars, 4);
     let placed: Vec<(usize, char, usize, usize)> = chars
         .iter()
         .enumerate()
         .skip(skip)
         .map(|(col, &c)| {
-            let width = text::char_cells(c, cells, 4).max(1);
+            let width = widths[col];
             let at = cells;
             cells += width;
             (col, c, at, width)
         })
-        .take_while(|&(_, _, at, _)| area.x + at as f32 * cell <= area.right())
+        .take_while(|&(_, _, at, _)| origin + at as f32 * cell <= area.right())
+        .filter(|&(_, _, at, width)| origin + (at + width) as f32 * cell >= area.x)
         .collect();
-    let x_of = |cells: usize| area.x + cells as f32 * cell;
+    let x_of = |cells: usize| origin + cells as f32 * cell;
 
     for mark in &place.marks {
         let span: Vec<_> = placed
@@ -349,17 +402,15 @@ fn draw_code(app: &App, frame: &mut Frame<'_>, place: &Place, area: Rect) {
             let x0 = x_of(first.2) - 2.0;
             let x1 = x_of(last.2 + last.3) + 2.0;
             let back = Rect::new(x0, area.y + 3.0, x1 - x0, area.h - 6.0);
-            frame.rect_clipped(back, p.search_match, 3.0, area);
+            frame.rect_clipped(back, 3.0, p.search_match, area);
         }
     }
 
     if skip > 0 {
         let x = area.x;
         frame.cell_char(
-            FontKind::Mono,
-            size,
-            x,
-            baseline,
+            Font::mono(size),
+            (x, baseline),
             cell,
             1,
             '…',
@@ -368,7 +419,7 @@ fn draw_code(app: &App, frame: &mut Frame<'_>, place: &Place, area: Rect) {
         );
     }
     let mut token = 0;
-    // emoji 序列在第一个字符处整个绘制，`joined` 之前的字符属于已绘制的序列。
+    // emoji 序列随首字符整体绘制；`joined` 之前的字符已经绘制。
     let mut joined = 0;
     for (col, c, at, _) in placed {
         if c.is_whitespace() || col < joined {
@@ -386,17 +437,13 @@ fn draw_code(app: &App, frame: &mut Frame<'_>, place: &Place, area: Rect) {
             p.text
         } else {
             let c = p.token(kind);
-            c.alpha(c.a * CODE_ALPHA)
-        };
-        let font = if kind == TokenKind::Comment {
-            FontKind::MonoItalic
-        } else {
-            FontKind::Mono
+            c.alpha(c.a * alpha)
         };
         let at = (x_of(at), baseline);
-        let font = (font, size, cell);
-        joined = col + draw_grid_char(frame, font, at, (&chars, col), &code_cells, color, area);
+        let font = (token_font(kind, size, italic_comments), cell);
+        joined = col + draw_grid_char(frame, font, at, (&chars, col), color, area);
     }
+    next
 }
 
 fn file_name(place: &Place) -> &str {

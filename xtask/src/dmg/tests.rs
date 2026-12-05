@@ -69,16 +69,13 @@ fn info_plist_declares_the_types_winc_opens() {
             "{kind}"
         );
     }
-    // fork 的 Windows 安装包登记的扩展名是这里的子集，plist 覆盖安装包登记的类型即可：
-    // 安装包尚未登记的类型只影响 Windows 的「打开方式」，不影响访达的列表。
+    // 扩展名同 Windows 安装包登记的类型，PDF、EPUB 在这里按系统类型声明。
     let mut listed: Vec<String> = (TEXT_EXTENSIONS.iter())
         .map(|kind| kind.to_uppercase())
         .collect();
     listed.extend(["EPUB".to_owned(), "PDF".to_owned()]);
     listed.sort();
-    for kind in crate::file_types::nsis_types() {
-        assert!(listed.contains(&kind), "plist 没有 {kind}");
-    }
+    assert_eq!(listed, crate::file_types::nsis_types());
     for kind in TEXT_EXTENSIONS {
         assert!(
             types.contains(&format!("\t<string>{kind}</string>")),

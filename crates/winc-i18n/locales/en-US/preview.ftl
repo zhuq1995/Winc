@@ -58,6 +58,7 @@ preview-markdown-image-alt = Image
 preview-markdown-diagram-expand = Show All
 preview-markdown-diagram-collapse = Show Less
 preview-markdown-code-copied = Copied code
+preview-markdown-link-hint = { $key }-click to open
 preview-markdown-heading-not-found = This heading isn’t in the document
 preview-markdown-toc-pin = Pin Heading List
 preview-markdown-toc-unpin = Unpin Heading List
@@ -65,6 +66,9 @@ preview-markdown-link-file-not-found = The linked file wasn’t found
 preview-markdown-link-open-failed = Couldn’t open the link: { $error }
 preview-markdown-cache-folder-invalid = Invalid cache folder
 preview-markdown-download-failed = Download failed
+preview-markdown-drop-restructures = Can’t move here: this would change the document structure
+preview-markdown-insert-above = Insert Block Above
+preview-markdown-insert-below = Insert Block Below
 
 ## Markdown table toolbar
 
@@ -114,6 +118,7 @@ preview-epub-chapter-damaged = Can’t read “{ $name }”: the file is damaged
 preview-pdf-unsupported = PDF preview isn’t supported on this system
 preview-pdf-invalid = Not a valid PDF file
 preview-pdf-zoom = PDF zoom { $zoom }%
+preview-pdf-page = Page { $page } of { $total }
 preview-picture-zoom = Image zoom { $zoom }%
 preview-pdf-encrypted = Encrypted PDFs can’t be previewed
 preview-pdf-empty = The PDF has no pages
@@ -121,3 +126,57 @@ preview-pdf-too-large = The file is too large
 preview-pdf-not-regular-file = Not a regular file
 preview-pdf-render-failed = The page couldn’t be rendered
 preview-pdf-render-failed-code = The page couldn’t be rendered (error { $code })
+latex-compiling = Compiling…
+latex-progress-download = Compiling · downloading { $name }
+latex-progress-pass = Compiling · pass { $pass }
+latex-progress-page = Compiling · page { $page }
+latex-failed = Compile failed
+latex-problems =
+    { $count ->
+        [one] 1 error
+       *[other] { $count } errors
+    }
+latex-problems-tip = Click to list the errors
+latex-rc-confirm = Run the project’s latexmkrc?
+latex-rc-confirm-detail = The latexmkrc in “{ $path }” is a program that latexmk executes when compiling. Without it the document still compiles, but its settings do not apply.
+latex-rc-confirm-button = Run
+latex-rc-skipped = latexmkrc Not Run
+latex-rc-skipped-tip = The project’s latexmkrc wasn’t run, so its settings don’t apply; click to choose whether to run it
+latex-rc-run = Run the Project’s latexmkrc…
+
+## Writing commands opened with /
+
+preview-slash-heading-1 = Heading 1
+preview-slash-heading-2 = Heading 2
+preview-slash-heading-3 = Heading 3
+preview-slash-bullet = Bulleted List
+preview-slash-ordered = Numbered List
+preview-slash-task = Task List
+preview-slash-quote = Quote
+preview-slash-details = Toggle Block
+preview-slash-code = Code Block
+preview-slash-math = Math Block
+preview-slash-table = Table
+preview-slash-divider = Divider
+preview-slash-image = Image
+preview-slash-link = Link
+preview-slash-callout-note = Callout: Note
+preview-slash-callout-tip = Callout: Tip
+preview-slash-callout-important = Callout: Important
+preview-slash-callout-warning = Callout: Warning
+preview-slash-callout-caution = Callout: Caution
+preview-slash-inline-math = Inline Math
+preview-slash-flowchart = Flowchart
+preview-slash-sequence = Sequence Diagram
+preview-slash-gantt = Gantt Chart
+preview-slash-contents = Table of Contents
+preview-slash-date = Today's Date
+
+## Selection toolbar
+
+preview-tool-bold = Bold
+preview-tool-italic = Italic
+preview-tool-strike = Strikethrough
+preview-tool-code = Inline Code
+preview-tool-highlight = Highlight
+preview-tool-link = Link

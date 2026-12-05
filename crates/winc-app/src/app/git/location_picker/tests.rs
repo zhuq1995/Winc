@@ -17,10 +17,8 @@ fn place_state_reads_branch_and_counts() {
 
 #[test]
 fn location_menu_copies_the_selected_worktree_name() {
-    let mut app = App::new(
+    let mut app = App::for_test(
         winc_editor::Editor::default(),
-        None,
-        crate::bench::Bench::off(),
         winc_config::Config::default(),
     );
     let root = PathBuf::from("main-repo");

@@ -1,6 +1,7 @@
-//! 在文件树中拖动文件或目录，移入其他目录（按着 `⌥` 松开时复制）。
+//! 在文件树中拖动文件或目录，移入其他目录（按着 `⌥` 松开时复制，不同主机之间总是复制）；拖到
+//! 另一个窗口上时由该窗口标出落点并放下；拖出到其他位置时交给系统的拖放，放进其他程序时复制。
 //!
-//! 从系统文件管理器等来源拖入窗口的文件和目录见 `file_drop.rs`。
+//! 从系统文件管理器等来源、从另一个窗口拖入窗口的文件和目录见 `file_drop.rs`。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -9,13 +10,14 @@ use winc_editor::{EntryKind, Workspace};
 use winc_i18n::t;
 
 use super::*;
+use crate::winc::{Request, WindowKey};
 
-/// 判定为拖动的鼠标移动距离（逻辑像素，经验值）：按下后移动不足此距离时，松开按单击处理。
+/// 判定为拖动的鼠标移动距离（逻辑像素）：按下后移动不足此距离时，松开按单击处理。
 const DRAG_THRESHOLD: f32 = 4.0;
 
 /// 拖动时停在收起的目录上多久之后自动展开该目录。
 ///
-/// 取 600 ms（经验值）：足以与路过区分，又不会让用户等待；展开后可以继续把项目放入其中的
+/// 取 600 ms：足以与路过区分，又不会让用户等待；展开后可以继续把项目放入其中的
 /// 子目录。
 const EXPAND_DELAY: Duration = Duration::from_millis(600);
 
@@ -23,7 +25,7 @@ const EXPAND_DELAY: Duration = Duration::from_millis(600);
 ///
 /// 取一行的高度 [`TREE_ROW`]。
 const EDGE: f32 = TREE_ROW;
-/// 鼠标贴着文件树上下边缘时每帧的滚动量（逻辑像素，经验值）。
+/// 鼠标贴着文件树上下边缘时每帧的滚动量（逻辑像素，取自调参）。
 ///
 /// 滚动量随鼠标向 [`EDGE`] 区域内侧移动而线性减小，到区域内侧边界时为 0。
 const EDGE_SPEED: f32 = 12.0;
@@ -54,6 +56,8 @@ pub struct TreeDrag {
     pub target: Option<PathBuf>,
     /// 鼠标停留的收起目录，以及开始停留的时刻。
     resting: Option<(PathBuf, Instant)>,
+    /// 光标此刻所在的另一个窗口：由该窗口标出落点，松开时放进该窗口；不在其他窗口上时为 `None`。
+    pub(in crate::app) over: Option<WindowKey>,
 }
 
 impl TreeDrag {
@@ -81,6 +85,7 @@ impl TreeDrag {
             keep: false,
             target: None,
             resting: None,
+            over: None,
         }
     }
 }
@@ -102,7 +107,9 @@ impl App {
 
     /// 处理按住文件树项时的鼠标移动，(`x`, `y`) 为鼠标的窗口坐标（逻辑像素）。
     ///
-    /// 移动距离超过 [`DRAG_THRESHOLD`] 后形成拖动，之后随鼠标位置重新计算放置目标。
+    /// 移动距离超过 [`DRAG_THRESHOLD`] 后形成拖动，之后随鼠标位置重新计算放置目标。光标下最上层
+    /// 是另一个窗口时请该窗口标出落点（[`Request::DragOver`]）；在窗口外的其他位置时交给系统的
+    /// 拖放（见 [`Self::drag_out`]）。按住鼠标期间移动事件都发给本窗口，光标离开窗口后仍会调用。
     pub(in crate::app) fn drag_tree_item(&mut self, x: f32, y: f32) {
         let Some(drag) = &mut self.panels.tree.drag else {
             return;
@@ -116,6 +123,20 @@ impl App {
         }
 
         let paths = drag.paths.clone();
+        // 另一个窗口可能叠在本窗口之前：光标在本窗口的范围内时也要查询。
+        let over = self.link.shared.window_at_cursor(self.link.key);
+        self.drag_over_window(over, &paths);
+        if over.is_some() {
+            if let Some(drag) = &mut self.panels.tree.drag {
+                drag.target = None;
+                drag.resting = None;
+            }
+            self.request_redraw();
+            return;
+        }
+        if !self.layout.window.contains(x, y) && self.drag_out(&paths) {
+            return;
+        }
         let target = self.drop_target(&paths, x, y, self.pointer.modifiers.alt_key());
         // 只有鼠标所在行是收起的目录、且该目录正是当前放置目标时才计时；停留的目录改变时重新计时。
         let collapsed = self
@@ -144,6 +165,15 @@ impl App {
             return;
         };
 
+        if let Some(to) = drag.over {
+            let copy = self.pointer.modifiers.alt_key();
+            self.link
+                .shared
+                .request(Request::DropOn(to, drag.paths, copy));
+            self.refresh_pointer_hover();
+            self.request_redraw();
+            return;
+        }
         if !drag.active {
             if let Some(ws) = &mut self.editor.workspace
                 && ws.multi_selected()
@@ -162,14 +192,15 @@ impl App {
         }
 
         if self
-            .layout
-            .terminal
-            .contains(self.pointer.mouse.0, self.pointer.mouse.1)
+            .terminal_dock_at(self.pointer.mouse.0, self.pointer.mouse.1)
+            .is_some()
         {
             // 拖进终端：插入路径，不移动文件。
-            if self.terminal_takes_drop(self.pointer.mouse.0, self.pointer.mouse.1) {
+            if let Some(group) =
+                self.terminal_drop_group(self.pointer.mouse.0, self.pointer.mouse.1)
+            {
                 for path in &drag.paths {
-                    self.drop_path_on_terminal(path);
+                    self.drop_path_on_terminal(group, path);
                 }
             }
         } else if self.pointer.modifiers.alt_key() {
@@ -179,18 +210,72 @@ impl App {
                 self.copy_entries_into(drag.paths, dir);
             }
         } else if let Some(dir) = drag.target {
-            self.ask_move(drag.paths, dir);
+            self.drop_entries(drag.paths, dir, false);
         }
-        self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));
+        self.refresh_pointer_hover();
         self.request_redraw();
+    }
+
+    /// 把拖出窗口的 `paths` 交给系统的拖放，交出后结束窗口内的拖动；返回是否已交出。
+    ///
+    /// 只交出本机的文件，远程的项留在窗口内。系统只提供复制，拖回 Winc 的窗口时不放下。
+    /// Linux 上不交出。
+    fn drag_out(&mut self, paths: &[PathBuf]) -> bool {
+        if paths.iter().any(|path| winc_backend::is_remote(path)) || !self.start_drag_out(paths) {
+            return false;
+        }
+        self.cancel_tree_drag();
+        true
+    }
+
+    /// 测试中代替系统的拖放，记录拖出的各项。
+    #[cfg(test)]
+    fn start_drag_out(&mut self, paths: &[PathBuf]) -> bool {
+        self.panels.tree.dragged_out = paths.to_vec();
+        true
+    }
+
+    /// 把 `paths` 交给系统的拖放，返回系统是否开始拖放。
+    #[cfg(not(test))]
+    fn start_drag_out(&mut self, paths: &[PathBuf]) -> bool {
+        #[cfg(target_os = "macos")]
+        let start = crate::macos::drag_files;
+        #[cfg(windows)]
+        let start = crate::windows::drag_files;
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let start = |_: &winit::window::Window, _: &[PathBuf]| false;
+        self.window.handle.as_ref().is_some_and(|w| start(w, paths))
     }
 
     /// 取消拖动（按下 Esc 或窗口失去焦点），不移动任何文件。
     pub(in crate::app) fn cancel_tree_drag(&mut self) {
-        if self.panels.tree.drag.take().is_some_and(|d| d.active) {
-            self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));
+        let Some(drag) = self.panels.tree.drag.take() else {
+            return;
+        };
+        if drag.over.is_some() {
+            self.link
+                .shared
+                .request(Request::DragOver(None, Vec::new(), false));
+        }
+        if drag.active {
+            self.refresh_pointer_hover();
             self.request_redraw();
         }
+    }
+
+    /// 拖动经过的其他窗口变为 `over`（不在其他窗口上时为 `None`）：请应用层让该窗口按光标位置
+    /// 标出 `paths` 的落点，之前经过的窗口不再标出；一直不在其他窗口上时不发出请求。
+    fn drag_over_window(&mut self, over: Option<WindowKey>, paths: &[PathBuf]) {
+        let copy = self.pointer.modifiers.alt_key();
+        let Some(drag) = &mut self.panels.tree.drag else {
+            return;
+        };
+        if over.is_none() && drag.over.is_none() {
+            return;
+        }
+        drag.over = over;
+        let request = Request::DragOver(over, paths.to_vec(), copy);
+        self.link.shared.request(request);
     }
 
     /// 处理对 `path` 的单击：文件在编辑区打开，焦点保留在文件树，便于用方向键继续浏览；
@@ -214,6 +299,7 @@ impl App {
                 self.set_dir_expanded(index, None);
             }
         } else {
+            self.editor.choose_spelling(path);
             if keep || !self.preview_on_click() {
                 self.open_path(path);
             } else {
@@ -301,16 +387,20 @@ impl App {
         })
     }
 
-    /// 返回在 (`x`, `y`) 处松开时 `paths` 的目标目录（见 [`Self::tree_dir_at`]）；放置没有效果时
-    /// 返回 `None`：鼠标在文件树之外、目标是某一项自身或其子目录，以及移动（`copy` 为 `false`）
-    /// 时各项都已在目标目录中（放下后位置不变；复制时在原处复制出副本）。
+    /// 返回在 (`x`, `y`) 处松开时 `paths` 的目标目录（见 [`Self::tree_dir_at`]）；鼠标在文件树
+    /// 之外、放置没有效果（见 [`drop_dir`]）时返回 `None`。
     fn drop_target(&self, paths: &[PathBuf], x: f32, y: f32, copy: bool) -> Option<PathBuf> {
-        let dir = self.tree_dir_at(x, y)?;
-        let inside = paths.iter().any(|from| dir.starts_with(from));
-        let stays = paths
-            .iter()
-            .all(|from| from.parent() == Some(dir.as_path()));
-        (!inside && (copy || !stays)).then_some(dir)
+        drop_dir(paths, self.tree_dir_at(x, y)?, copy)
+    }
+
+    /// 把拖动的 `paths` 放进目录 `dir`：按着 `⌥`（`copy`）或与 `dir` 不在同一台主机上时复制
+    /// （不同主机之间只能复制），否则移动，按设置先确认。
+    pub(in crate::app) fn drop_entries(&mut self, paths: Vec<PathBuf>, dir: PathBuf, copy: bool) {
+        if copy || !same_host(&paths, &dir) {
+            self.copy_entries_into(paths, dir);
+        } else {
+            self.ask_move(paths, dir);
+        }
     }
 
     /// 在后台把 `paths` 中的各项复制进目录 `dir`，完成后选中各个副本（[`App::copied_into_tree`]）。
@@ -318,7 +408,7 @@ impl App {
     /// 同名时副本改名（见 [`winc_editor::copy_entry`]）。目录可能很大，复制时间与内容大小成正比，
     /// 因此不在界面线程上执行（[`App::spawn_copy`]）。某一项复制失败时提示原因，其余各项仍然复制。
     pub(in crate::app) fn copy_entries_into(&mut self, paths: Vec<PathBuf>, dir: PathBuf) {
-        let Some(root) = self.editor.root().map(Path::to_path_buf) else {
+        let Some(root) = self.folder_root(&dir) else {
             return;
         };
         let remote =
@@ -340,7 +430,7 @@ impl App {
             (copies, failures)
         };
         let done = |(copies, failures), copying| UserEvent::Copied(copies, failures, copying);
-        if let Some((copies, failures)) = self.spawn_copy(remote, copy, done) {
+        if let Some((copies, failures)) = self.spawn_copy(remote, false, copy, done) {
             self.copied_into_tree(copies, failures);
         }
     }
@@ -348,22 +438,27 @@ impl App {
     /// 拖进文件树的各项复制完成：刷新文件树并选中各个副本 `copies`，提示复制失败的各项。
     pub(in crate::app) fn copied_into_tree(&mut self, copies: Vec<PathBuf>, failures: Vec<String>) {
         for failure in failures {
-            self.notify(failure);
+            self.notify(NoticeKind::Error, failure);
         }
-        if !copies.is_empty()
-            && let Some(ws) = &mut self.editor.workspace
-        {
-            ws.refresh();
-            // 展开到各个副本所在的位置，再一起选中（只能选中显示出来的行）。
-            for copy in &copies {
-                ws.reveal(copy);
-            }
-            ws.select_paths(&copies);
-            self.panels.tree.motion = None;
+        if !copies.is_empty() {
+            let copies = copies.clone();
             self.focus = Focus::Tree;
-            if let Some(index) = ws.selected {
-                self.scroll_tree_to(index, false);
-            }
+            self.rescan_tree(move |app| {
+                let Some(ws) = &mut app.editor.workspace else {
+                    return;
+                };
+                // 展开到各个副本所在的位置，再一起选中（只能选中显示出来的行）。
+                for copy in &copies {
+                    ws.reveal(copy);
+                }
+                ws.select_paths(&copies);
+                app.panels.tree.motion = None;
+                if let Some(index) = ws.selected {
+                    app.scroll_tree_to(index, false);
+                }
+                app.relayout();
+                app.request_redraw();
+            });
         }
         self.picker_touched(copies);
         self.relayout();
@@ -427,10 +522,17 @@ impl App {
         if !winc_backend::is_remote(dir) {
             self.wait_for_saves();
         }
-        let Some(root) = self.editor.root().map(Path::to_path_buf) else {
+        let Some(root) = self.folder_root(dir) else {
             return;
         };
-        let (paths, into) = (paths.to_vec(), dir.to_path_buf());
+        // 打开的目录和附加的目录本身不移动。
+        let folders: Vec<PathBuf> = (self.editor.workspace.iter())
+            .flat_map(|ws| ws.folders().map(Path::to_path_buf))
+            .collect();
+        let paths: Vec<PathBuf> = (paths.iter().filter(|p| !folders.contains(p)))
+            .cloned()
+            .collect();
+        let into = dir.to_path_buf();
         let relocate = move || {
             let results: Vec<std::io::Result<PathBuf>> = (paths.iter())
                 .map(|from| winc_editor::move_at(&root, from, &into))
@@ -460,7 +562,7 @@ impl App {
                         .editor
                         .workspace
                         .as_ref()
-                        .is_some_and(|ws| !from.starts_with(&ws.root));
+                        .is_some_and(|ws| ws.folder_of(from).is_none());
                     if elsewhere {
                         let request = crate::winc::Request::Moved(from.clone(), target.clone());
                         self.link.shared.request(request);
@@ -469,11 +571,14 @@ impl App {
                 }
                 Err(e) => {
                     let name = winc_editor::display_name(from);
-                    self.notify(t!(
-                        "workspace-tree-move-failed",
-                        name = name,
-                        error = e.to_string()
-                    ));
+                    self.notify(
+                        NoticeKind::Error,
+                        t!(
+                            "workspace-tree-move-failed",
+                            name = name,
+                            error = e.to_string()
+                        ),
+                    );
                 }
             }
         }
@@ -493,3 +598,24 @@ impl App {
         self.request_redraw();
     }
 }
+
+/// 返回把 `paths` 放进目录 `dir` 时的目标目录，即 `dir`；放置没有效果时返回 `None`：`dir` 是
+/// 某一项自身或其子目录，以及移动（`copy` 为 `false` 且与各项在同一台主机上）时各项都已在 `dir`
+/// 中（放下后位置不变；复制时在原处复制出副本）。
+pub(super) fn drop_dir(paths: &[PathBuf], dir: PathBuf, copy: bool) -> Option<PathBuf> {
+    let inside = paths.iter().any(|from| dir.starts_with(from));
+    let moves = !copy && same_host(paths, &dir);
+    let stays = paths
+        .iter()
+        .all(|from| from.parent() == Some(dir.as_path()));
+    (!inside && !(moves && stays)).then_some(dir)
+}
+
+/// 是否 `paths` 中各项都与 `dir` 在同一台主机上。
+fn same_host(paths: &[PathBuf], dir: &Path) -> bool {
+    let host = |path: &Path| winc_backend::locate(path).map(|at| at.target);
+    paths.iter().all(|path| host(path) == host(dir))
+}
+
+#[cfg(test)]
+mod tests;

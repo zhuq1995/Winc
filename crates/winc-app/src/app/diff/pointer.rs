@@ -13,7 +13,7 @@ impl App {
         x: f32,
         y: f32,
     ) -> Option<(DocumentId, bool)> {
-        if !self.over_diff_text(x, y) || self.layout.search.contains(x, y) {
+        if !self.over_diff_text(x, y) {
             return None;
         }
         let index = self.editor.active?;
@@ -22,7 +22,7 @@ impl App {
         self.ime.preedit.clear();
         if !self.over_diff_editable(x, y) {
             let view = self.editor.documents[index].diff.as_deref()?;
-            let parts = diff_parts(self.layout.editor, view, self.metrics.cell);
+            let parts = self.diff_parts(view);
             let side = match self.diff_unified_side_at(y) {
                 Some(side) => side,
                 None if parts.panes[RIGHT].text.contains(x, y) => RIGHT,
@@ -89,7 +89,7 @@ impl App {
         let doc = self.editor.documents.get(index)?;
         let view = doc.diff.as_deref()?;
         let path = view.new.path.clone()?;
-        let parts = diff_parts(self.layout.editor, view, self.metrics.cell);
+        let parts = self.diff_parts(view);
         if y < parts.body.y {
             return None;
         }
@@ -144,7 +144,7 @@ impl App {
         let Some(view) = self.editor.documents[index].diff.as_deref() else {
             return false;
         };
-        let parts = diff_parts(self.layout.editor, view, self.metrics.cell);
+        let parts = self.diff_parts(view);
         let editable = view.new.path.is_some();
         self.focus = Focus::Editor;
         // 点击后光标不再停在跳转到的那一段，因此清除当前段标记。
@@ -171,6 +171,13 @@ impl App {
             None => ((!editable && on_right).then_some(RIGHT), on_right),
         };
         let on_gutter = parts.panes[LEFT].gutter.contains(x, y) || right.gutter.contains(x, y);
+        // `⌘` 单击转到定义，其他平台上为 `Ctrl` 单击（同编辑区）：先放光标，再在该处查找。
+        let jump = if cfg!(target_os = "macos") {
+            self.pointer.modifiers.super_key()
+        } else {
+            self.pointer.modifiers.control_key()
+        } && count == 1
+            && !on_gutter;
         if let Some(side) = read_side {
             let unit = if on_gutter {
                 SelectUnit::Line
@@ -190,8 +197,13 @@ impl App {
                     };
                     let range = unit.extend(&view.side(side).text, origin, pos);
                     view.read_selection = Some(ReadSelection { side, range });
-                    self.pointer.drag = crate::app::Drag::DiffSelectRead { side, unit, origin };
+                    if !jump {
+                        self.pointer.drag = crate::app::Drag::DiffSelectRead { side, unit, origin };
+                    }
                 }
+            }
+            if jump {
+                self.navigate_in_diff(false);
             }
             self.reset_blink();
             self.request_redraw();
@@ -251,6 +263,10 @@ impl App {
             view.editing = true;
         }
         self.ime.preedit.clear();
+        if jump && !add {
+            self.navigate_in_diff(false);
+            return true;
+        }
         if drag {
             self.pointer.drag = crate::app::Drag::DiffSelect { unit, origin, add };
         }
@@ -262,7 +278,8 @@ impl App {
     /// 拖选到差异的上下边缘之外时滚动一行；返回限制在显示行范围内的纵坐标。
     fn diff_drag_scroll(&mut self, y: f32) -> f32 {
         let editor = self.layout.editor;
-        let top = editor.y + DIFF_HEADER;
+        let view = self.editor.active().and_then(|d| d.diff.as_deref());
+        let top = editor.y + view.map_or(DIFF_HEADER, diff_top);
         if let Some(doc) = self.editor.active_mut() {
             if y < top {
                 set_scroll_line(doc, doc.scroll_line - 1.0);
@@ -271,7 +288,7 @@ impl App {
             }
         }
         self.clamp_scroll();
-        y.clamp(top + 1.0, editor.bottom() - 1.0)
+        y.clamp(top + 1.0, (editor.bottom() - 1.0).max(top + 1.0))
     }
 
     /// 在右侧拖选：按按下时的单位从 `origin` 扩展到鼠标处；`add` 为 `true` 时只修改主选区。
@@ -335,7 +352,7 @@ impl App {
     fn diff_read_pos_at(&self, side: usize, x: f32, y: f32) -> Option<usize> {
         let doc = self.editor.active()?;
         let view = doc.diff.as_deref()?;
-        let parts = diff_parts(self.layout.editor, view, self.metrics.cell);
+        let parts = self.diff_parts(view);
         let lh = self.fonts.line_height;
         let below = f64::from((y - parts.body.y) / lh);
         let visible = f64::from(parts.body.h / lh);
@@ -353,7 +370,7 @@ impl App {
     /// 开头算起）。
     pub(super) fn diff_cell_at(&self, view: &DiffView, side: usize, row: usize, x: f32) -> usize {
         let scroll_x = self.editor.active().map_or(0.0, |doc| doc.scroll_x);
-        let pane = diff_parts(self.layout.editor, view, self.metrics.cell).panes[side];
+        let pane = self.diff_parts(view).panes[side];
         let cell = ((x - pane.text.x - DIFF_TEXT_PAD + scroll_x) / self.metrics.cell)
             .round()
             .max(0.0) as usize;
@@ -400,7 +417,7 @@ impl App {
         let Some(view) = self.editor.active().and_then(|d| d.diff.as_deref()) else {
             return false;
         };
-        let parts = diff_parts(self.layout.editor, view, self.metrics.cell);
+        let parts = self.diff_parts(view);
         parts.panes[LEFT].text.contains(x, y) || parts.panes[RIGHT].text.contains(x, y)
     }
 
@@ -410,9 +427,7 @@ impl App {
             return false;
         };
         view.new.path.is_some()
-            && diff_parts(self.layout.editor, view, self.metrics.cell).panes[RIGHT]
-                .text
-                .contains(x, y)
+            && self.diff_parts(view).panes[RIGHT].text.contains(x, y)
             && self.diff_unified_side_at(y) != Some(LEFT)
     }
 
@@ -420,7 +435,7 @@ impl App {
     fn diff_unified_side_at(&self, y: f32) -> Option<usize> {
         let doc = self.editor.active()?;
         let view = doc.diff.as_deref().filter(|v| v.is_unified())?;
-        let body = diff_parts(self.layout.editor, view, self.metrics.cell).body;
+        let body = self.diff_parts(view).body;
         let index = doc.scroll_line.max(0.0) + f64::from((y - body.y) / self.fonts.line_height);
         view.unified_row(index.floor().max(0.0) as usize)
             .map(|(side, _)| side)

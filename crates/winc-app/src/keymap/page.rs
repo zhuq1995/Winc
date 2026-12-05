@@ -16,14 +16,6 @@ pub struct Row {
     pub keys: Vec<String>,
 }
 
-/// 返回当前系统按分组列出的全部命令的快捷键（见 [`rows`]），由 [`current`] 首次使用时构建并缓存。
-///
-/// 键位表运行期间不变，「快捷键」页每帧绘制、每次滚动都只筛选已有结果，不再重建。
-pub fn current_rows() -> &'static [(Group, Vec<Row>)] {
-    static ROWS: std::sync::OnceLock<Vec<(Group, Vec<Row>)>> = std::sync::OnceLock::new();
-    ROWS.get_or_init(|| rows(current(), Os::CURRENT))
-}
-
 /// 把 `os` 上的绑定表 `table` 按分组列出全部命令的快捷键，没有键的命令也列出。
 pub(super) fn rows(table: &[Binding], os: Os) -> Vec<(Group, Vec<Row>)> {
     Group::ALL
@@ -59,7 +51,7 @@ pub(super) fn rows(table: &[Binding], os: Os) -> Vec<(Group, Vec<Row>)> {
                 if mine.is_empty() {
                     mine.push(Row {
                         action,
-                        when: When::Global,
+                        when: action.unbound_scope(),
                         keys: Vec::new(),
                     });
                 }
@@ -102,6 +94,17 @@ pub fn row_matches(row: &Row, query: &str, os: Os, recorded: bool) -> bool {
             .keys
             .iter()
             .any(|k| normalize_keys(k, os).contains(&wanted))
+}
+
+/// 返回当前键位表中名称或键与 `query` 相符的命令个数（见 [`row_matches`]）；`query` 为空时为 0。
+pub fn count_matches(query: &str) -> usize {
+    if query.trim().is_empty() {
+        return 0;
+    }
+    let rows = super::current_rows();
+    let all = rows.iter().flat_map(|(_, rows)| rows);
+    all.filter(|row| row_matches(row, query, Os::CURRENT, false))
+        .count()
 }
 
 /// 把键规范化后再比较：转小写，去掉空格和加号，macOS 上把 cmd、shift 等词换成对应符号。

@@ -127,8 +127,10 @@ impl App {
     pub(in crate::app) fn drag_add_selection(&mut self, x: f32, y: f32, origin: usize) {
         let t = self.layout.text;
         let scrolled = self.scroll_while_dragging(Some(x), y);
-        if let Some(pos) = self.pos_at(x.clamp(t.x, t.right()), y.clamp(t.y, t.bottom() - 1.0))
-            && let Some(doc) = self.editor.active_mut()
+        if let Some(pos) = self.pos_at(
+            x.clamp(t.x, t.right()),
+            y.clamp(t.y, (t.bottom() - 1.0).max(t.y)),
+        ) && let Some(doc) = self.editor.active_mut()
         {
             doc.set_primary(Selection::new(origin, pos));
         }
@@ -180,7 +182,7 @@ impl App {
             .floor()
             .max(0.0) as usize;
         let line = doc.line_of_row(row.min(doc.row_count().saturating_sub(1)));
-        let cell = ((x - (t.x + TEXT_PAD - doc.scroll_x)) / self.metrics.cell)
+        let cell = ((x - (t.x + self.text_pad() - doc.scroll_x)) / self.metrics.cell)
             .round()
             .max(0.0) as usize;
         Some((line, cell))
@@ -191,9 +193,10 @@ impl App {
         let t = self.layout.text;
         let scrolled = self.scroll_while_dragging(Some(x), y);
         let tab_width = self.editor.active_tab_width();
-        if let Some(head) =
-            self.line_cell_at(x.clamp(t.x, t.right()), y.clamp(t.y, t.bottom() - 1.0))
-            && let Some(doc) = self.editor.active_mut()
+        if let Some(head) = self.line_cell_at(
+            x.clamp(t.x, t.right()),
+            y.clamp(t.y, (t.bottom() - 1.0).max(t.y)),
+        ) && let Some(doc) = self.editor.active_mut()
         {
             doc.select_columns(anchor, head, tab_width);
         }
@@ -223,7 +226,7 @@ impl App {
     }
 
     /// 选区变化后滚动到主光标，并使光标重新开始闪烁。
-    fn cursors_changed(&mut self) {
+    pub(in crate::app) fn cursors_changed(&mut self) {
         self.tell_cursors_capped();
         self.ensure_caret_visible();
         self.reset_blink();

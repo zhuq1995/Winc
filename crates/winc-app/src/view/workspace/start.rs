@@ -2,8 +2,10 @@
 //! 只显示「首次设置」：语言、外观、主题和可选模块，点击后立即生效，点击「完成」后换回开始操作
 //! 和最近目录。
 
+use std::sync::Arc;
+
+use cpui_render::{Font, Frame, Rect};
 use winc_i18n::t;
-use winc_render::{Frame, Rect};
 
 use super::*;
 use crate::app::StartAction;
@@ -16,8 +18,8 @@ const ROW: f32 = 32.0;
 const SECTION_TITLE: f32 = 28.0;
 /// 两段之间的空隙（逻辑像素）。
 const GAP: f32 = 20.0;
-/// 「首次设置」的行数：外观、主题、语言和三个模块。
-const SETUP_ROWS: f32 = 6.0;
+/// 「首次设置」的行数：外观、主题、语言和四个模块。
+const SETUP_ROWS: f32 = 7.0;
 /// 「首次设置」中一行的高度（逻辑像素）：比开始操作的行高，容纳分段控件。
 const SETUP_ROW: f32 = 38.0;
 /// 分段控件的高度（逻辑像素），与设置中「模式」的分段控件相同。
@@ -73,7 +75,7 @@ fn action_label(action: StartAction) -> &'static str {
         StartAction::Settings => t!("workspace-start-settings"),
         StartAction::NewFile => t!("workspace-start-new-file"),
         StartAction::OpenFolder => t!("workspace-start-open-folder"),
-        StartAction::CloneRepository => t!("git-clone-title"),
+        StartAction::CloneRepository => t!("workspace-start-clone"),
         StartAction::Remote => t!("workspace-start-remote"),
         _ if cfg!(target_os = "macos") => t!("workspace-start-open"),
         _ => t!("workspace-start-open-file"),
@@ -82,11 +84,22 @@ fn action_label(action: StartAction) -> &'static str {
 
 /// 绘制开始页，并登记各行的点击区域（`start_hits`）。
 ///
-/// 首次设置尚未完成时只显示「首次设置」；刚点击「完成」时「首次设置」淡出，开始页随后自下而上
-/// 淡入，过渡期间「首次设置」不响应点击。
+/// 首次设置尚未完成时只显示「首次设置」；在它的两页之间切换，以及刚点击「完成」时，原来的一页
+/// 淡出，新的一页随后自下而上淡入，过渡期间淡出的一页不响应点击。
 pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if app.state.setup_pending {
-        draw_setup(app, frame);
+        let keys = app.setup.shown;
+        let Some(t) = app.motion.setup_page.map(|clock| clock.linear()) else {
+            draw_setup_page(app, frame, keys, 0.0);
+            return;
+        };
+        let (leaving, entering) = crate::app::setup::outro_opacity(t);
+        if leaving > 0.0 {
+            frame.with_opacity(leaving, |frame| draw_setup_page(app, frame, !keys, 0.0));
+        }
+        app.hits.start.clear();
+        let rise = (1.0 - entering) * OUTRO_RISE;
+        frame.with_opacity(entering, |frame| draw_setup_page(app, frame, keys, rise));
         return;
     }
     let Some(t) = app.motion.setup_outro.map(|clock| clock.linear()) else {
@@ -95,7 +108,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     };
     let (leaving, entering) = crate::app::setup::outro_opacity(t);
     if leaving > 0.0 {
-        frame.with_opacity(leaving, |frame| draw_setup(app, frame));
+        let keys = app.setup.leaving;
+        frame.with_opacity(leaving, |frame| draw_setup_page(app, frame, keys, 0.0));
     }
     app.hits.start.clear();
     let rise = (1.0 - entering) * OUTRO_RISE;
@@ -104,7 +118,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
 /// 绘制开始操作和最近目录，整体下移 `rise`（逻辑像素），并登记各行的点击区域。
 fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
-    let p = app.palette;
+    let p = &*app.palette;
     let editor = app.layout.editor;
     let recent = app.state.recent.len().min(MAX_SHOWN);
 
@@ -169,10 +183,14 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
         draw_row_bg(app, frame, row, open);
 
         let folder = app.state.recent[index].clone();
-        let name = winc_editor::display_name(&folder).into_owned();
+        let name = app.recent_title(&folder);
 
         let cy = icon_center_y(app, row, app.fonts.ui);
-        icons::folder(frame, (row.x + 11.0, cy - 6.0), false, p.folder, editor);
+        if app.recent_group(&folder).is_some() {
+            icons::folders(frame, (row.x + 11.0, cy - 6.0), p.folder, editor);
+        } else {
+            icons::folder(frame, (row.x + 11.0, cy - 6.0), false, p.folder, editor);
+        }
 
         // ✕ 只在悬停时显示，但其位置始终预留，名称和路径不会因 ✕ 出现而移动。
         let close = Rect::new(
@@ -181,9 +199,15 @@ fn draw_start(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
             BUTTON_SMALL,
             BUTTON_SMALL,
         );
-        let room = (close.x - 8.0 - (row.x + 36.0)).max(0.0);
+        // 项目文件名称后加淡色标注，样式同侧栏的「未保存」。
+        let tag = app.recent_tag(&folder);
+        let tag_w = tag.map_or(0.0, |tag| 6.0 + frame.measure(Font::ui(app.fonts.ui), tag));
+        let room = (close.x - 8.0 - tag_w - (row.x + 36.0)).max(0.0);
         let name = ellipsize(frame, &name, app.fonts.ui, room);
-        let end = ui_text(frame, app, row.x + 36.0, row, &name, p.text, editor);
+        let mut end = ui_text(frame, app, row.x + 36.0, row, &name, p.text, editor);
+        if let Some(tag) = tag {
+            end = ui_text(frame, app, end + 6.0, row, tag, p.text_muted, editor);
+        }
 
         // 名称之后是淡色的上级目录（用户主目录缩写为 `~`），放不下时截短，同名目录保留区分
         // 彼此的部分（见 `fit_parent`）。
@@ -221,17 +245,28 @@ fn staging(intro: Option<f32>, index: usize) -> (f32, f32) {
     (alpha, (1.0 - alpha) * SETUP_RISE)
 }
 
-/// 绘制只有「首次设置」的开始页，并登记各控件的点击区域。
+/// 绘制「首次设置」的第一页或快捷键一页（`keys`），整体下移 `rise`（逻辑像素）。
+fn draw_setup_page(app: &mut App, frame: &mut Frame<'_>, keys: bool, rise: f32) {
+    if keys {
+        draw_setup_keys(app, frame, rise);
+    } else {
+        draw_setup(app, frame, rise);
+    }
+}
+
+/// 绘制只有「首次设置」的开始页，整体下移 `rise`，并登记各控件的点击区域。
 ///
-/// 自上而下是应用名称、一句说明、六行设置（外观、主题、语言和三个模块）和右对齐的「完成」
-/// 按钮。每行左边是图标和名称，右边是一个控件，各控件的右端对齐：外观是分段控件，主题和语言
-/// 是点击后弹出菜单的值，三个模块各是一个开关。启动动画期间先是应用图标在编辑区中央逐层出现、停留、淡出，各项随后逐个
-/// 淡入；内容开始淡入之前各控件不响应点击。
-fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
+/// 自上而下是应用名称、一句说明、七行设置（外观、主题、语言和四个模块）和右对齐的「完成」按钮。
+/// 每行左边是图标和名称，右边是一个控件，各控件的右端对齐：外观是分段控件，
+/// 主题和语言是点击后弹出菜单的值，四个模块各是一个开关。启动动画期间先是应用图标在编辑区中央逐层出
+/// 现、停留、淡出，各项随后逐个淡入；内容开始淡入之前各控件不响应点击。
+fn draw_setup(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
     use crate::keymap::Module;
     use winc_config::ThemeChoice;
 
-    let p = app.palette;
+    let palette = std::sync::Arc::clone(&app.palette);
+
+    let p = &*palette;
     let clip = app.layout.editor;
     // 标题块的高度（逻辑像素）：应用名 34、说明 20，再留 2 的间隔。
     let title_h = 56.0;
@@ -239,7 +274,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
     let total = title_h + GAP + rows + GAP + SETUP_BUTTON_H;
     let w = WIDTH.min(clip.w - 48.0).max(0.0);
     let x = (clip.x + (clip.w - w) / 2.0).round();
-    let top = (clip.y + ((clip.h - total) / 2.0 - 24.0).max(16.0)).round();
+    let top = (clip.y + ((clip.h - total) / 2.0 - 24.0).max(16.0) + rise).round();
     let intro = app.motion.setup_intro.map(|clock| clock.linear());
 
     if let Some(splash) = intro.and_then(crate::app::setup::splash) {
@@ -285,7 +320,7 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
         (row, alpha, icon)
     };
     let named = |app: &App, frame: &mut Frame<'_>, row: Rect, name: &str| {
-        ui_text(frame, app, row.x + 36.0, row, name, p.text, clip);
+        ui_text(frame, app, row.x + 36.0, row, name, p.text, clip)
     };
 
     let (row, alpha, icon) = line(app, 0);
@@ -311,18 +346,19 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
 
     let (row, alpha, icon) = line(app, 1);
     frame.with_opacity(alpha, |frame| {
-        named(app, frame, row, t!("workspace-start-theme"));
+        let label_end = named(app, frame, row, t!("workspace-start-theme"));
         icons::sidebar(frame, icon, true, p.text_muted, clip);
-        let theme = crate::theme::themes(p.dark)[app.theme_slot(p.dark)].name();
-        draw_dropdown(app, frame, row, theme, StartAction::Theme);
+        let themes = Arc::clone(&app.themes);
+        let theme = themes.list(p.dark)[app.theme_slot(p.dark)].name();
+        draw_dropdown(app, frame, row, label_end, theme, StartAction::Theme);
     });
 
     let (row, alpha, icon) = line(app, 2);
     frame.with_opacity(alpha, |frame| {
-        named(app, frame, row, t!("settings-language"));
+        let label_end = named(app, frame, row, t!("settings-language"));
         icons::globe(frame, icon, 1.0, p.text_muted, clip);
         let language = crate::layout::locale_label(app.config.language.unwrap_or_default());
-        draw_dropdown(app, frame, row, language, StartAction::Language);
+        draw_dropdown(app, frame, row, label_end, language, StartAction::Language);
     });
 
     let (row, alpha, icon) = line(app, 3);
@@ -346,12 +382,19 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
         draw_switch(app, frame, row, app.remote_enabled(), Module::Remote);
     });
 
-    let (alpha, rise) = staging(intro, 8);
-    let label = t!("workspace-start-setup-done");
-    let width = (frame.measure(FontKind::Ui, app.fonts.ui, label) + 32.0).round();
+    let (row, alpha, icon) = line(app, 6);
+    frame.with_opacity(alpha, |frame| {
+        named(app, frame, row, t!("settings-lsp-module"));
+        icons::language_server(frame, icon, p.text_muted, clip);
+        draw_switch(app, frame, row, app.lsp_enabled(), Module::Lsp);
+    });
+
+    let (alpha, rise) = staging(intro, 9);
+    let label = t!("workspace-start-setup-next");
+    let width = (frame.measure(Font::ui(app.fonts.ui), label) + 32.0).round();
     let top = y + rows + GAP + rise;
     let button = Rect::new(x + w - 6.0 - width, top, width, SETUP_BUTTON_H);
-    let action = StartAction::FinishSetup;
+    let action = StartAction::SetupNext;
     let hovered = app.pointer.hover == Hover::Start(action);
     frame.with_opacity(alpha, |frame| {
         draw_action_button(
@@ -371,24 +414,120 @@ fn draw_setup(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
+/// 绘制「首次设置」的快捷键一页：标题、一句说明、各键位方案、小标题下从本机找到的编辑器，以及
+/// 右对齐的「返回」「完成」按钮，整体下移 `rise`。选中的一项右端有对勾，默认方案的名称后注明
+/// 「默认」。
+fn draw_setup_keys(app: &mut App, frame: &mut Frame<'_>, rise: f32) {
+    use crate::keymap::Preset;
+
+    let p = &*app.palette;
+    let clip = app.layout.editor;
+    let sources: Vec<String> = (app.setup.sources.iter()).map(|s| s.name.clone()).collect();
+    let title_h = 56.0;
+    let heading_h = if sources.is_empty() { 0.0 } else { 32.0 };
+    let count = Preset::ALL.len() + sources.len();
+    let rows = count as f32 * SETUP_ROW + heading_h;
+    let total = title_h + GAP + rows + GAP + SETUP_BUTTON_H;
+    let w = WIDTH.min(clip.w - 48.0).max(0.0);
+    let x = (clip.x + (clip.w - w) / 2.0).round();
+    let mut y = (clip.y + ((clip.h - total) / 2.0 - 24.0).max(16.0) + rise).round();
+
+    let title = Rect::new(x + 10.0, y, w, 34.0);
+    let size = app.fonts.ui + 13.0;
+    let heading = t!("workspace-start-keymap-title");
+    crate::view::label(frame, app, size, (title.x, title), heading, p.text, clip);
+    let about = Rect::new(x + 10.0, y + 34.0, w, 20.0);
+    let text = t!("workspace-start-keymap-intro");
+    ui_text_small(frame, app, about.x, about, text, p.text_dim, clip);
+    y += title_h + GAP;
+    let list = y;
+
+    // 先是各方案，其后在小标题下列出本机找到的编辑器。
+    for i in 0..count {
+        let imported = i >= Preset::ALL.len();
+        if i == Preset::ALL.len() {
+            let line = Rect::new(x + 10.0, y + 8.0, w, heading_h - 8.0);
+            let text = t!("workspace-start-keymap-import");
+            ui_text_small(frame, app, line.x, line, text, p.text_dim, clip);
+            y += heading_h;
+        }
+        let row = Rect::new(x, y, w, SETUP_ROW);
+        y += SETUP_ROW;
+        let action = StartAction::SetupKeymap(i);
+        draw_row_bg(app, frame, row, action);
+        let cy = icon_center_y(app, row, app.fonts.ui);
+        if imported {
+            icons::download(frame, (row.x + 18.0, cy), p.text_muted, clip);
+        } else {
+            icons::keyboard(frame, (row.x + 18.0, cy), p.text_muted, clip);
+        }
+        let name = match Preset::ALL.get(i) {
+            Some(preset) => preset.title(),
+            None => sources[i - Preset::ALL.len()].as_str(),
+        };
+        let end = ui_text(frame, app, row.x + 36.0, row, name, p.text, clip);
+        if Preset::ALL.get(i) == Some(&Preset::default()) {
+            let note = t!("workspace-start-keymap-default");
+            ui_text_small(frame, app, end + 8.0, row, note, p.text_dim, clip);
+        }
+        if app.setup.choice == i {
+            icons::check(frame, (row.right() - 18.0, cy), 10.0, p.accent, clip);
+        }
+        app.hits.start.push((row, action));
+    }
+    let y = list;
+
+    let top = y + rows + GAP;
+    let mut right = x + w - 6.0;
+    for (label, role, action) in [
+        (
+            t!("workspace-start-setup-done"),
+            ButtonRole::Primary,
+            StartAction::FinishSetup,
+        ),
+        (
+            t!("workspace-start-setup-back"),
+            ButtonRole::Normal,
+            StartAction::SetupBack,
+        ),
+    ] {
+        let width = (frame.measure(Font::ui(app.fonts.ui), label) + 32.0).round();
+        let button = Rect::new(right - width, top, width, SETUP_BUTTON_H);
+        let hovered = app.pointer.hover == Hover::Start(action);
+        draw_action_button(app, frame, button, label, role, true, hovered);
+        app.hits.start.push((button, action));
+        right = button.x - 8.0;
+    }
+}
+
 /// 在 `row` 的右端绘制点击后弹出菜单的值并登记点击区域，样式与设置中弹出菜单的值相同：右
 /// 对齐的文字后跟一对上下小箭头，悬停时铺悬停底色。
 ///
 /// 箭头的右端与其他行的控件对齐，悬停底色因此比其他控件向右多出一段。
-fn draw_dropdown(app: &mut App, frame: &mut Frame<'_>, row: Rect, text: &str, action: StartAction) {
+fn draw_dropdown(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label_end: f32,
+    text: &str,
+    action: StartAction,
+) {
     use crate::theme::SETTINGS_GLYPH_PAD;
     let clip = app.layout.editor;
-    let text_w = frame.measure(FontKind::Ui, app.fonts.ui, text);
+    let right = row.right() - 6.0 + SETTINGS_GLYPH_PAD - 1.0;
     // 文字左边留 10，文字之后的 16 是箭头和间隔，再加右边的边距。
-    let width = (10.0 + text_w + 16.0 + SETTINGS_GLYPH_PAD).round();
+    let padding = 10.0 + 16.0 + SETTINGS_GLYPH_PAD;
+    let room = (right - label_end - 8.0 - padding).max(0.0);
+    let text = truncate_end(frame, text, app.fonts.ui, room);
+    let width = (padding + frame.measure(Font::ui(app.fonts.ui), &text)).round();
     let control = Rect::new(
-        row.right() - 6.0 + SETTINGS_GLYPH_PAD - 1.0 - width,
+        right - width,
         (row.y + (row.h - DROPDOWN_H) / 2.0).round(),
         width,
         DROPDOWN_H,
     );
     let hovered = app.pointer.hover == Hover::Start(action);
-    crate::view::controls::popup_value(app, frame, control, text, false, hovered, clip);
+    crate::view::controls::popup_value(app, frame, control, &text, false, hovered, clip);
     app.hits.start.push((control, action));
 }
 
@@ -403,11 +542,11 @@ fn draw_segments(
     options: &[(&str, bool, StartAction)],
     slide: Option<(usize, crate::app::animation::Clock)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let clip = app.layout.editor;
     let size = app.fonts.ui_small;
     let widest = (options.iter())
-        .map(|(label, ..)| frame.measure(FontKind::Ui, size, label))
+        .map(|(label, ..)| frame.measure(Font::ui(size), label))
         .fold(0.0, f32::max);
     let segment_w = (widest + SEGMENT_PAD * 2.0).round();
     let width = segment_w * options.len() as f32 + 4.0;
@@ -435,14 +574,14 @@ fn draw_segments(
         let segment = segment(index);
         let hovered = app.pointer.hover == Hover::Start(action);
         if hovered && !selected {
-            frame.rect_clipped(segment, p.hover, RADIUS_ROW, clip);
+            frame.rect_clipped(segment, RADIUS_ROW, p.hover, clip);
         }
         let color = if selected || hovered {
             p.text
         } else {
             p.text_muted
         };
-        let text_w = frame.measure(FontKind::Ui, size, label);
+        let text_w = frame.measure(Font::ui(size), label);
         let at = (segment.x + (segment.w - text_w) / 2.0).round();
         ui_text_small(frame, app, at, segment, label, color, clip);
         app.hits.start.push((segment, action));
@@ -472,6 +611,7 @@ fn draw_switch(
         Module::Git => Setting::GitModule,
         Module::Terminal => Setting::TerminalModule,
         Module::Remote => Setting::RemoteModule,
+        Module::Lsp => Setting::LspModule,
     };
     // 开启程度：0 为关闭，1 为开启，切换途中从原状态过渡到新状态。
     let end = if on { 1.0 } else { 0.0 };
@@ -479,7 +619,7 @@ fn draw_switch(
         Some((sliding, clock)) if sliding == setting => clock.between(1.0 - end, end),
         _ => end,
     };
-    crate::view::controls::switch(frame, app.palette, track, t, clip);
+    crate::view::controls::switch(frame, &app.palette, track, t, clip);
     // 点击区域比开关大一圈，便于点中。
     app.hits
         .start
@@ -489,7 +629,7 @@ fn draw_switch(
 /// 绘制一段的小标题，返回其下方内容起始位置的 y 坐标。
 fn section_title(app: &App, frame: &mut Frame<'_>, text: &str, x: f32, y: f32, w: f32) -> f32 {
     let rect = Rect::new(x + 10.0, y, w, SECTION_TITLE);
-    let p = app.palette;
+    let p = &*app.palette;
     ui_text_small(
         frame,
         app,
@@ -510,13 +650,13 @@ fn draw_row_bg(app: &App, frame: &mut Frame<'_>, row: Rect, action: StartAction)
         _ => false,
     };
     if hovered {
-        frame.rounded(row, app.palette.hover, RADIUS_ROW);
+        frame.rounded(row, RADIUS_ROW, app.palette.hover);
     }
 }
 
 /// 绘制操作行前面的图标，与欢迎页上同一操作的图标相同。
 fn action_icon(app: &App, frame: &mut Frame<'_>, action: StartAction, row: Rect) {
-    let p = app.palette;
+    let p = &*app.palette;
     let (cx, cy) = (row.x + 18.0, icon_center_y(app, row, app.fonts.ui));
     let clip = app.layout.editor;
     let color = p.text_muted;
@@ -539,6 +679,10 @@ fn action_icon(app: &App, frame: &mut Frame<'_>, action: StartAction, row: Rect)
         | StartAction::Appearance(_)
         | StartAction::Theme
         | StartAction::Module(_)
-        | StartAction::FinishSetup => {}
+        | StartAction::SetupNext
+        | StartAction::SetupBack
+        | StartAction::SetupKeymap(_)
+        | StartAction::FinishSetup
+        | StartAction::Command(_) => {}
     }
 }

@@ -5,18 +5,18 @@
 //! （`view/dialog.rs`）相同。各部分的位置记回提示框，悬停和点击按它判断。
 
 use super::*;
-use crate::app::{AlertPart, AlertParts};
+use crate::app::{AlertPart, AlertParts, InAppAlert};
 
 /// 卡片的内边距（逻辑像素）。
 const PAD: f32 = SETTINGS_PAD;
 /// 按钮的高度（逻辑像素）。
 const BUTTON_H: f32 = SETTINGS_CONTROL_H;
-/// 按钮文字两边的留白（逻辑像素）；按钮至少与对话框的按钮一样宽（`DIALOG_BUTTON_W`）。
-const BUTTON_PAD: f32 = 14.0;
 /// 相邻两个按钮的间距（逻辑像素）。
 const BUTTON_GAP: f32 = 8.0;
 /// 主句、说明一行的高度（逻辑像素）。
 const LINE: f32 = 20.0;
+/// 卡片的最小宽度（逻辑像素）；内容更宽时加宽，最宽与功能对话框相同（`DIALOG_W`）。
+const MIN_W: f32 = 320.0;
 
 /// 绘制窗口内的提示框（打开着时），并把各部分的位置记回提示框；关闭后淡出期间绘制最后一帧。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
@@ -30,11 +30,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_card_ghost(app, frame, Card::Alert);
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     let window = app.layout.window;
-    let width = DIALOG_W.min(window.w - 32.0).max(160.0);
-    let text_w = width - 2.0 * PAD;
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
+    let width = (natural_width(frame, (size, small), alert) + 2.0 * PAD)
+        .clamp(MIN_W, DIALOG_W)
+        .min(window.w - 32.0)
+        .max(160.0)
+        .round();
+    let text_w = width - 2.0 * PAD;
 
     let message: Vec<String> = lines(frame, size, &alert.message, text_w);
     let detail: Vec<String> = if alert.detail.is_empty() {
@@ -76,7 +80,7 @@ fn draw_contents(
     let Some(alert) = app.overlays.alert.as_ref() else {
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     let size = app.fonts.ui;
     let text_w = card.w - 2.0 * PAD;
     draw_card(frame, p, card, RADIUS_CARD, p.editor_bg);
@@ -102,8 +106,7 @@ fn draw_contents(
     let mut right = card.right() - PAD;
     let mut buttons = Vec::with_capacity(alert.buttons.len());
     for (i, button) in alert.buttons.iter().enumerate() {
-        let w = (frame.measure(FontKind::Ui, size, &button.title) + 2.0 * BUTTON_PAD)
-            .max(DIALOG_BUTTON_W);
+        let w = fitted_button_w(frame, size, &button.title);
         let rect = Rect::new(right - w, row_y, w, BUTTON_H);
         right = rect.x - BUTTON_GAP;
         let hovered = alert.hover == Some(AlertPart::Button(i));
@@ -120,7 +123,7 @@ fn draw_contents(
 
     // 勾选框在按钮那一行的左边。
     let checkbox = alert.suppression.as_ref().map(|text| {
-        let w = frame.measure(FontKind::Ui, size, text);
+        let w = frame.measure(Font::ui(size), text);
         let row = Rect::new(
             card.x + PAD,
             row_y,
@@ -134,6 +137,24 @@ fn draw_contents(
     if let Some(alert) = app.overlays.alert.as_mut() {
         alert.parts = AlertParts { buttons, checkbox };
     }
+}
+
+/// 返回不折行时提示框内容的宽度（逻辑像素）：主句、说明各段与按钮一行（含勾选框）中最宽的。
+fn natural_width(frame: &mut Frame<'_>, (size, small): (f32, f32), alert: &InAppAlert) -> f32 {
+    let mut widest = |size: f32, text: &str| {
+        (text.split('\n'))
+            .map(|line| frame.measure(Font::ui(size), line))
+            .fold(0.0, f32::max)
+    };
+    let text = widest(size, &alert.message).max(widest(small, &alert.detail));
+    let buttons: f32 = (alert.buttons.iter())
+        .map(|b| fitted_button_w(frame, size, &b.title))
+        .sum::<f32>()
+        + BUTTON_GAP * alert.buttons.len().saturating_sub(1) as f32;
+    let checkbox = (alert.suppression.as_deref()).map_or(0.0, |text| {
+        frame.measure(Font::ui(size), text) + 20.0 + 2.0 * BUTTON_GAP
+    });
+    text.max(buttons + checkbox)
 }
 
 /// 按宽度 `width` 折好 `text`：先按换行符分段，每段再折行；空行保留。

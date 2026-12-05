@@ -7,6 +7,7 @@
 //! [`PopupMenu::query`]），语言、编码这类长列表不必逐行移动。
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 
 use winit::event::{KeyEvent, MouseButton};
 use winit::keyboard::{Key, NamedKey};
@@ -14,25 +15,28 @@ use winit::keyboard::{Key, NamedKey};
 use winc_i18n::t;
 
 use super::*;
+use crate::app::status::breadcrumb::{FolderEntry, folder_entries};
 
 /// 菜单中的一行。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PopupRow {
     /// 分隔线。
     Separator,
-    /// 一条命令：文字、左边的图标、快捷键的显示文字、是否可用、是否打勾、编号（同系统菜单的
-    /// tag）。
+    /// 一条命令：文字、左边的图标、快捷键的显示文字、是否可用、是否打勾、是否为可以打勾的选项
+    /// 或开关、编号（同系统菜单的 tag）。
     Item {
         label: MenuLabel,
         icon: Option<MenuIcon>,
         key: String,
         enabled: bool,
         checked: bool,
+        checkable: bool,
         tag: isize,
     },
-    /// 子菜单：标题、是否打勾、子项。
+    /// 子菜单：标题、图标、是否打勾、子项。
     Submenu {
         label: MenuLabel,
+        icon: Option<MenuIcon>,
         checked: bool,
         rows: Vec<PopupRow>,
     },
@@ -85,6 +89,8 @@ pub(crate) struct PopupLevel {
     pub row_rects: Vec<Rect>,
     /// 内容的总高度（逻辑像素），绘制时记下，滚动时限制范围。
     pub content: f32,
+    /// 目录菜单：尚未读好的远端目录，以及是否已在后台读取；读好后换上各行。
+    pub loading: Option<(PathBuf, bool)>,
 }
 
 /// 窗口内绘制的菜单。
@@ -100,6 +106,12 @@ pub(crate) struct PopupMenu {
     pub at_checked: bool,
     /// 第一级菜单的最小宽度（逻辑像素）；没有要求时为 0。
     pub min_width: f32,
+    /// 第一级菜单项文字的起点横坐标（逻辑像素）：设置时菜单按文字的缩进左移，文字对准此处，
+    /// `at` 只决定纵向的位置；见 [`App::align_popup`]。
+    pub text_x: Option<f32>,
+    /// 菜单所附的一行的上下边界（逻辑像素）：设置时菜单的细边框外沿落在该行的下边界，下方放不下
+    /// 时落在上边界，不遮挡该行，也不切过相邻一行字形的中部；见 [`App::align_popup`]。
+    pub line: Option<(f32, f32)>,
     /// 目录菜单：当前文件的路径，展开目录时据此给它的各级上层目录打勾；其他菜单为 `None`。
     pub current: Option<PathBuf>,
     /// 键入的筛选文字；没有筛选时为空。
@@ -125,16 +137,29 @@ impl PopupMenu {
             at_checked: flags.0,
             right_aligned: flags.1,
             min_width: 0.0,
+            text_x: None,
+            line: None,
             current: None,
             query: String::new(),
             all: None,
         }
     }
 
-    /// 是否可以键入文字筛选：只展开着第一级，且其中没有子菜单和目录项。
+    /// 第 `level` 级菜单筛选前的全部行；没有筛选时即该级的各行。
+    ///
+    /// 菜单的版式（是否留出打勾的一列）按全部行决定，筛选时各行不左右移动。
+    pub(crate) fn unfiltered(&self, level: usize) -> &[PopupRow] {
+        match (level, &self.all) {
+            (0, Some(all)) => all,
+            _ => self.levels.get(level).map_or(&[], |level| &level.rows),
+        }
+    }
+
+    /// 是否可以键入文字筛选：不是目录菜单，只展开着第一级，且其中没有子菜单。
     fn filterable(&self) -> bool {
         let rows = self.all.as_ref().unwrap_or(&self.levels[0].rows);
-        self.levels.len() == 1
+        self.current.is_none()
+            && self.levels.len() == 1
             && !(rows.iter())
                 .any(|r| matches!(r, PopupRow::Submenu { .. } | PopupRow::Entry { .. }))
     }
@@ -148,6 +173,7 @@ impl PopupMenu {
             if rect.w > 0.0 {
                 (self.at, self.min_width) = ((rect.x, rect.y), rect.w);
                 (self.right_aligned, self.at_checked) = (false, false);
+                (self.text_x, self.line) = (None, None);
             }
             self.all = Some(self.levels[0].rows.clone());
         }
@@ -191,6 +217,7 @@ fn filtered(all: &[PopupRow], typed: &str) -> Vec<PopupRow> {
             key: String::new(),
             enabled: false,
             checked: false,
+            checkable: false,
             tag: 0,
         });
     }
@@ -223,17 +250,19 @@ impl PopupMenu {
         let Some(r) = current.hover else {
             return;
         };
-        let rows = match &current.rows[r] {
-            PopupRow::Submenu { rows, .. } => rows.clone(),
+        let level = match &current.rows[r] {
+            PopupRow::Submenu { rows, .. } => PopupLevel {
+                rows: rows.clone(),
+                ..PopupLevel::default()
+            },
             PopupRow::Entry {
                 path, dir: true, ..
-            } => folder_rows(path, self.current.as_deref().unwrap_or(path)),
+            } => folder_level(path),
             _ => return,
         };
         self.levels.push(PopupLevel {
-            rows,
             parent: Some(r),
-            ..PopupLevel::default()
+            ..level
         });
     }
 
@@ -276,7 +305,7 @@ impl PopupMenu {
     }
 }
 
-/// 菜单上下的内边距（逻辑像素，经验值）：菜单外框与第一行、最后一行之间各留出的空隙。
+/// 菜单上下的内边距（逻辑像素）：菜单外框与第一行、最后一行之间各留出的空隙。
 pub(crate) const POPUP_PAD: f32 = 5.0;
 /// 左边打勾那一列的宽度（逻辑像素）：勾选标记宽 9、中心距列首 13，其余是与菜单外框的空隙。
 pub(crate) const CHECK_COLUMN: f32 = 24.0;
@@ -285,14 +314,21 @@ pub(crate) const ICON_COLUMN: f32 = 22.0;
 /// 有图标的菜单中文字离菜单左边的距离（逻辑像素）。
 pub(crate) const POPUP_TEXT_X: f32 = CHECK_COLUMN + ICON_COLUMN;
 
-/// 返回目录菜单中目录 `dir` 的各行：文件和目录，目录与文件之间一条分隔线。
-///
-/// 读取失败、空目录或项数过多时有一行灰色的说明（`folder_entries`）。`current` 是当前文件，
-/// 它和它的各级上层目录打勾。
-pub(crate) fn folder_rows(dir: &Path, current: &Path) -> Vec<PopupRow> {
-    use crate::app::status::breadcrumb::{FolderEntry, folder_entries};
+/// 返回目录菜单中目录 `dir` 的一级菜单：先只有一行「正在读取…」，由
+/// [`App::load_folder_levels`] 在后台读取。
+pub(crate) fn folder_level(dir: &Path) -> PopupLevel {
+    let note = FolderEntry::Note(t!("workspace-picker-remote-loading").to_owned());
+    PopupLevel {
+        rows: entry_rows(vec![note]),
+        loading: Some((dir.to_path_buf(), false)),
+        ..PopupLevel::default()
+    }
+}
+
+/// 把目录菜单的菜单项 `entries` 换成窗口内菜单的各行。
+fn entry_rows(entries: Vec<FolderEntry>) -> Vec<PopupRow> {
     use winc_editor::EntryKind;
-    folder_entries(dir, current)
+    entries
         .into_iter()
         .map(|entry| match entry {
             FolderEntry::Item {
@@ -313,6 +349,7 @@ pub(crate) fn folder_rows(dir: &Path, current: &Path) -> Vec<PopupRow> {
                 key: String::new(),
                 enabled: false,
                 checked: false,
+                checkable: false,
                 tag: 0,
             },
         })
@@ -320,6 +357,51 @@ pub(crate) fn folder_rows(dir: &Path, current: &Path) -> Vec<PopupRow> {
 }
 
 impl App {
+    /// 在后台读取目录菜单中尚未读取的目录，读好后发送 [`UserEvent::FolderListed`]。
+    pub(in crate::app) fn load_folder_levels(&mut self) {
+        let Some(popup) = self.popup_mut() else {
+            return;
+        };
+        let Some(current) = popup.current.clone() else {
+            return;
+        };
+        let waiting = popup.levels.iter_mut().filter_map(|level| {
+            let (dir, asked) = level.loading.as_mut().filter(|(_, asked)| !asked)?;
+            *asked = true;
+            Some(dir.clone())
+        });
+        for dir in waiting.collect::<Vec<_>>() {
+            let (listed, current) = (Arc::clone(&self.status.folders), current.clone());
+            self.spawn_blocking_then(UserEvent::FolderListed, move || {
+                let entries = folder_entries(&dir, &current);
+                let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
+                listed.push((dir, entries));
+            });
+        }
+    }
+
+    /// 收下后台读好的目录，换上还在等它的那一级菜单的各行。
+    pub(in crate::app) fn poll_folder_levels(&mut self) {
+        let listed = std::mem::take(
+            &mut *(self.status.folders.lock()).unwrap_or_else(PoisonError::into_inner),
+        );
+        #[cfg(target_os = "macos")]
+        let listed = self.show_crumb_menu(listed);
+        let Some(popup) = self.popup_mut() else {
+            return;
+        };
+        for (dir, entries) in listed {
+            let waiting = |level: &&mut PopupLevel| {
+                level.loading.as_ref().is_some_and(|(path, _)| *path == dir)
+            };
+            if let Some(level) = popup.levels.iter_mut().find(waiting) {
+                level.rows = entry_rows(entries);
+                level.loading = None;
+            }
+        }
+        self.request_redraw();
+    }
+
     /// 把菜单项 `entries` 变成窗口内菜单的各行；`numbered` 是已经编到的号。
     ///
     /// 编号方式与 [`MenuEntry::command_at`] 相同，因此选中后按编号就能找回命令。
@@ -338,12 +420,14 @@ impl App {
                         .shortcut(context)
                         .map(|s| s.label(keymap::Os::CURRENT))
                         .unwrap_or_default();
+                    let check = self.menu_check(*command);
                     rows.push(PopupRow::Item {
                         label: self.menu_label(*command),
                         icon: self.menu_icon_kind(*command),
                         key,
                         enabled: *enabled,
-                        checked: self.menu_checked(*command),
+                        checked: check == Some(true),
+                        checkable: check.is_some(),
                         tag: *numbered,
                     });
                 }
@@ -353,6 +437,8 @@ impl App {
                     let children = self.popup_rows(items, context, numbered);
                     rows.push(PopupRow::Submenu {
                         label: MenuLabel::plain(title),
+                        icon: super::present::submenu_lead(items)
+                            .and_then(|c| self.menu_icon_kind(c)),
                         checked: false,
                         rows: children,
                     });
@@ -380,12 +466,26 @@ impl App {
         self.overlays.context_menu.as_mut()?.popup.as_mut()
     }
 
+    /// 让窗口内菜单的菜单项文字从横坐标 `text_x`（逻辑像素）开始；`line` 为菜单所附的一行的上下
+    /// 边界（见 [`PopupMenu::line`]）。没有打开窗口内的菜单时不做什么。
+    ///
+    /// 系统菜单的文字缩进固定，弹出位置按 `MENU_TITLE_INSET` 换算；窗口内的菜单只在含有选项或
+    /// 开关时留出打勾的一列，文字的缩进随菜单不同，在绘制时换算。
+    pub(in crate::app) fn align_popup(&mut self, text_x: f32, line: Option<(f32, f32)>) {
+        if let Some(popup) = self.popup_mut() {
+            (popup.text_x, popup.line) = (Some(text_x), line);
+        }
+    }
+
     /// 关掉窗口内的菜单，不执行任何命令。
+    ///
+    /// 菜单打开期间指针一律为箭头：关掉后按鼠标下方的部件重新选择，鼠标不动仍然恢复。
     pub(in crate::app) fn dismiss_popup(&mut self) {
         if self.popup().is_some() {
             self.overlays.context_menu = None;
             self.overlays.menu_button = None;
-            self.set_hover(self.hover_at(self.pointer.mouse.0, self.pointer.mouse.1));
+            self.refresh_pointer_hover();
+            self.update_cursor_icon();
             self.request_redraw();
         }
     }
@@ -405,6 +505,9 @@ impl App {
         }
         self.overlays.context_menu = None;
         self.overlays.menu_button = None;
+        // 同 `dismiss_popup`：按鼠标下方的部件恢复悬停和指针。
+        self.refresh_pointer_hover();
+        self.update_cursor_icon();
         self.request_redraw();
     }
 
@@ -425,6 +528,7 @@ impl App {
             // 移出菜单：最深一级的停留取消，已经展开的子菜单留着。
             last.hover = None;
         }
+        self.load_folder_levels();
         self.request_redraw();
         true
     }
@@ -465,6 +569,7 @@ impl App {
 
     /// 执行菜单上一次操作的结果。
     fn popup_outcome(&mut self, outcome: Outcome) {
+        self.load_folder_levels();
         match outcome {
             Outcome::Redraw => self.request_redraw(),
             Outcome::Choose(tag) => self.choose_popup(tag),

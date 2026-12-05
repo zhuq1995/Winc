@@ -2,10 +2,12 @@
 //!
 //! 提交视图标题行的「⋯」里有获取、拉取、推送、新建分支、新建工作树和储藏；每个分支另有操作菜单：
 //! 签出、在新工作树中签出、从这里新建分支、合并到当前分支、变基、删除。操作都在后台运行，同一时刻
-//! 只做一件，运行期间状态栏的分支名后面写着在做什么；做完在状态栏说结论（失败时右上角说原因）、
+//! 只做一件，运行期间状态栏的分支名后面显示在做什么；做完在状态栏说结论（失败时右上角说原因）、
 //! 刷新仓库状态，并重新读被改动过的文件。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use winc_editor::git::{Branch, BranchDeleted, Carried, Git, Operation, Remote, Stash};
@@ -15,6 +17,7 @@ use super::commit::{COMMITTED_SHOWN, PushIntent};
 use super::question;
 use super::unusable;
 use super::worktree::RemoveCheck;
+use crate::app::NoticeKind;
 use crate::app::animation::{Clock, TREE_ANIMATION};
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 use crate::app::{App, UserEvent};
@@ -35,22 +38,21 @@ pub enum BranchOp {
     Rebase,
     /// 重命名（输入新名字），只用于本地分支。
     Rename,
+    /// 把分支名复制到剪贴板；当前分支和远程分支同样可用。
+    CopyName,
     /// 删除（先确认；未合并的再确认一次才强制删除）。
     Delete,
     /// 和当前分支比较：打开日志，列出从当前分支到它改了的文件。
     Compare,
-    /// 把分支名复制到剪贴板，不改仓库。
-    CopyName,
 }
 
 impl BranchOp {
-    /// 操作菜单的各组，顺序就是菜单里的顺序：切换和新建、比较、合到当前分支、删除、复制分支名。
-    const GROUPS: [&[BranchOp]; 5] = [
+    /// 操作菜单的各组，顺序就是菜单里的顺序：切换和新建、比较、合到当前分支、重命名和复制、删除。
+    const GROUPS: [&[BranchOp]; 4] = [
         &[BranchOp::Checkout, BranchOp::NewWorktree, BranchOp::NewFrom],
         &[BranchOp::Compare],
         &[BranchOp::Merge, BranchOp::Rebase],
-        &[BranchOp::Rename, BranchOp::Delete],
-        &[BranchOp::CopyName],
+        &[BranchOp::Rename, BranchOp::CopyName, BranchOp::Delete],
     ];
 
     /// 菜单里的文字：不写分支名。菜单是从这个分支的那一行弹出来的，另一边总是当前分支。
@@ -62,9 +64,9 @@ impl BranchOp {
             BranchOp::Merge => t!("git-branch-merge-into-current"),
             BranchOp::Rebase => t!("git-branch-rebase-current-onto"),
             BranchOp::Rename => t!("git-branch-rename"),
+            BranchOp::CopyName => t!("git-branch-copy-name"),
             BranchOp::Delete => t!("git-branch-delete"),
             BranchOp::Compare => t!("git-branch-compare-with-current"),
-            BranchOp::CopyName => t!("git-branch-copy-name"),
         }
     }
 }
@@ -78,6 +80,8 @@ pub enum TagOp {
     Merge,
     /// 推送到远程仓库。
     Push,
+    /// 把标签名复制到剪贴板。
+    CopyName,
     /// 删除本地标签（先确认）。
     Delete,
     /// 从远程仓库删除（先确认）。
@@ -86,10 +90,11 @@ pub enum TagOp {
 
 impl TagOp {
     /// 全部操作，顺序就是子菜单里的顺序。
-    pub const ALL: [TagOp; 5] = [
+    pub const ALL: [TagOp; 6] = [
         TagOp::NewBranch,
         TagOp::Merge,
         TagOp::Push,
+        TagOp::CopyName,
         TagOp::Delete,
         TagOp::DeleteRemote,
     ];
@@ -97,12 +102,18 @@ impl TagOp {
     /// 子菜单里的文字。
     pub fn label(self) -> &'static str {
         match self {
-            TagOp::NewBranch => t!("git-branch-new-from"),
+            TagOp::NewBranch => t!("git-tag-new-branch"),
             TagOp::Merge => t!("git-branch-merge-into-current"),
             TagOp::Push => t!("git-tag-push"),
+            TagOp::CopyName => t!("git-tag-copy-name"),
             TagOp::Delete => t!("git-tag-delete"),
             TagOp::DeleteRemote => t!("git-tag-delete-remote"),
         }
+    }
+
+    /// 是否修改仓库；修改仓库的操作在另一个 Git 操作运行时不可用。
+    pub fn changes_repository(self) -> bool {
+        self != TagOp::CopyName
     }
 }
 
@@ -162,6 +173,8 @@ pub(super) enum Then {
     Rescan,
     /// 读取好了交互式变基的范围：打开对话框，不说做完了。
     RebasePlan(Box<winc_editor::git::RebasePlan>),
+    /// 读取好了改写历史要用的内容：打开对话框或确认（[`App::history_loaded`]），不说做完了。
+    History(Box<super::rewrite::Loaded>),
     /// 检查完要移除的工作树：确认以后移除（[`App::confirm_remove_worktree`]），不说做完了。
     ConfirmRemove(RemoveCheck),
     /// 同步需要强制推送：确认以后推送（[`App::confirm_force_push`]），不说做完了；内容是上游将被
@@ -190,7 +203,7 @@ type QuestionChannel = (Sender<(u64, Question)>, Receiver<(u64, Question)>);
 
 /// 分支操作的状态。
 pub(crate) struct BranchState {
-    /// 正在做的事；状态栏的分支名后面写着它。
+    /// 正在做的事；状态栏的分支名后面显示它。
     pub running: Option<String>,
     /// 上一个操作成功后，同步控件显示对勾的时钟。
     pub finished: Option<Clock>,
@@ -201,10 +214,15 @@ pub(crate) struct BranchState {
     pub(super) questions: QuestionChannel,
     /// 对话框正在处理的请求：所属操作的编号和答复通道；丢弃通道表示取消。
     pub(in crate::app) asking: Option<(super::question::Asker, Sender<String>)>,
+    /// 正在询问的登录请求的「记住密码」标记；该请求不提供此选项时为 `None`。
+    pub(in crate::app) remember: Option<Arc<AtomicBool>>,
     /// 用户是否取消了当前操作的输入请求；为真时该操作的失败不按错误提示。
     pub(in crate::app) declined: bool,
-    /// 登录对话框中填写的密码及其远程地址，用于答复随后的密码请求，操作结束时清除。
-    pub(in crate::app) password: Option<(String, String)>,
+    /// 可以取消的操作（克隆）的编号及其取消标记；操作结束时清除。
+    pub(in crate::app) cancel: Option<(u64, winc_editor::format::Cancel)>,
+    /// 登录对话框中填写的密码、提问的来源及其远程地址，用于答复同一来源随后的密码请求，
+    /// 该来源结束时清除。
+    pub(in crate::app) password: Option<(super::question::Asker, String, String)>,
 }
 
 impl Default for BranchState {
@@ -216,13 +234,16 @@ impl Default for BranchState {
             results: channel(),
             questions: channel(),
             asking: None,
+            remember: None,
             declined: false,
+            cancel: None,
             password: None,
         }
     }
 }
 
-/// 提交视图「⋯」里的 Git 操作：进行中的合并、变基的继续、跳过和中止，储藏更改，远程仓库。
+/// 提交视图「⋯」里的 Git 操作：进行中的合并、变基的继续、跳过和中止，储藏更改，远程仓库
+/// （`transfer` 为真时其中的拉取自…、推送到…可用）。
 ///
 /// 拉取、推送、获取和新建分支、工作树都在分支选择器里，各条储藏在改动列表下面的储藏一组里，回滚
 /// 勾选的文件在组标题上，这里不再列出。
@@ -230,6 +251,7 @@ pub(crate) fn branch_menu(
     remotes: &[Remote],
     operation: Option<Operation>,
     busy: bool,
+    transfer: bool,
 ) -> Vec<MenuEntry> {
     use MenuCommand::*;
     let mut entries = Vec::new();
@@ -245,17 +267,25 @@ pub(crate) fn branch_menu(
     }
     entries.push(MenuEntry::Item(GitStash, !busy));
     entries.push(MenuEntry::Separator);
-    // 远程仓库：每个一个子菜单（修改地址、移除），最后是添加。
-    let mut items: Vec<MenuEntry> = (remotes.iter().enumerate())
-        .map(|(i, remote)| {
-            let ops = [RemoteOp::Edit, RemoteOp::Remove]
-                .into_iter()
-                .map(|op| MenuEntry::Item(GitRemote(op, i), !busy))
-                .collect();
-            MenuEntry::Submenu(remote.name.clone(), ops)
-        })
-        .collect();
-    if !items.is_empty() {
+    // 远程仓库：有远程时先是拉取自…、推送到…，然后每个远程一个子菜单（修改地址、移除），最后
+    // 是添加。
+    let mut items = Vec::new();
+    if !remotes.is_empty() {
+        let item = |action| MenuEntry::Item(GitAction(action), transfer);
+        items.extend([
+            item(crate::keymap::Action::GitPullFrom),
+            item(crate::keymap::Action::GitPushTo),
+            MenuEntry::Separator,
+        ]);
+    }
+    items.extend((remotes.iter().enumerate()).map(|(i, remote)| {
+        let ops = [RemoteOp::Edit, RemoteOp::Remove]
+            .into_iter()
+            .map(|op| MenuEntry::Item(GitRemote(op, i), !busy))
+            .collect();
+        MenuEntry::Submenu(remote.name.clone(), ops)
+    }));
+    if !remotes.is_empty() {
         items.push(MenuEntry::Separator);
     }
     items.push(MenuEntry::Item(GitAddRemote, !busy));
@@ -264,9 +294,12 @@ pub(crate) fn branch_menu(
 }
 
 /// 分支选择器里第 `index` 个标签的操作菜单，和分支的菜单同样分组：签出和新建、合并到当前
-/// 分支、推送、删除，组之间有分隔线。
+/// 分支、推送、复制名字和删除，组之间有分隔线。
 pub(crate) fn tag_ops(index: usize, busy: bool) -> Vec<MenuEntry> {
-    let item = |op: Option<TagOp>| MenuEntry::Item(MenuCommand::PickerTag(op, index), !busy);
+    let item = |op: Option<TagOp>| {
+        let enabled = !busy || op.is_some_and(|op| !op.changes_repository());
+        MenuEntry::Item(MenuCommand::PickerTag(op, index), enabled)
+    };
     vec![
         item(None),
         item(Some(TagOp::NewBranch)),
@@ -275,6 +308,7 @@ pub(crate) fn tag_ops(index: usize, busy: bool) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         item(Some(TagOp::Push)),
         MenuEntry::Separator,
+        item(Some(TagOp::CopyName)),
         item(Some(TagOp::Delete)),
         item(Some(TagOp::DeleteRemote)),
     ]
@@ -291,17 +325,23 @@ pub(crate) fn stash_ops(index: usize, busy: bool) -> Vec<MenuEntry> {
 
 /// 全部储藏的菜单，每条一个子菜单（见 [`stash_ops`]）：提交视图里储藏多到列不下时弹出。
 pub(crate) fn stash_menu(stashes: &[Stash], busy: bool) -> Vec<MenuEntry> {
-    (stashes.iter().enumerate())
+    let mut menu: Vec<_> = stashes
+        .iter()
+        .enumerate()
         .map(|(i, stash)| MenuEntry::Submenu(stash_title(stash), stash_ops(i, busy)))
-        .collect()
+        .collect();
+    if !stashes.is_empty() {
+        menu.push(MenuEntry::Separator);
+        menu.push(MenuEntry::Item(MenuCommand::GitDropAllStashes, !busy));
+    }
+    menu
 }
 
 /// 分支选择器里第 `index` 个分支的操作菜单：按 `BranchOp::GROUPS` 分组，组之间有分隔线。
 ///
-/// `branches` 是本地分支在前、远程分支在后的列表。当前分支可以重命名和复制分支名。
-/// 从当前分支新建分支、工作树在分支选择器的底部。`held` 是被别的工作树
-/// 签出的本地分支，它们的「签出」是切到那个工作树，不能删除；`stale` 是被目录已经不在的工作树
-/// 占着的分支，git 仍然不允许签出、删除，要先清理。
+/// `branches` 是本地分支在前、远程分支在后的列表，当前分支只能从它新建分支、重命名和
+/// 复制名字；`held` 是被别的工作树签出的本地分支，它们的「签出」是切到那个工作树，不能
+/// 删除；`stale` 是被目录已经不在的工作树占着的分支，git 仍然不允许签出、删除，要先清理。
 pub(crate) fn branch_ops(
     index: usize,
     branches: &[Branch],
@@ -319,8 +359,11 @@ pub(crate) fn branch_ops(
             .iter()
             .copied()
             .filter(|op| match op {
-                // 当前分支不能签出、合并、变基、删除自己。
-                _ if branch.current => matches!(op, BranchOp::Rename | BranchOp::CopyName),
+                // 当前分支只能从它新建分支、重命名和复制名字，不能签出、合并、变基、删除自己。
+                _ if branch.current => matches!(
+                    op,
+                    BranchOp::NewFrom | BranchOp::Rename | BranchOp::CopyName
+                ),
                 // 已经在其他工作树里签出着、又是当前分支（`origin/main` 在 `main` 上）：
                 // 不能再签出该分支。
                 BranchOp::NewWorktree => {
@@ -337,8 +380,9 @@ pub(crate) fn branch_ops(
                 let elsewhere = held.contains(&local_name(branch));
                 let gone = stale.contains(&local_name(branch));
                 let enabled = match op {
-                    BranchOp::CopyName => true,
                     BranchOp::Delete => !busy && !elsewhere && !gone,
+                    // 复制名字不改仓库，忙的时候也能点。
+                    BranchOp::CopyName => true,
                     BranchOp::Checkout if elsewhere => true,
                     BranchOp::Checkout if gone => false,
                     _ => !busy,
@@ -372,7 +416,7 @@ pub(crate) fn local_name(branch: &Branch) -> &str {
 
 /// 储藏在菜单里的名字：git 记下的说明去掉「On main: 」这样的开头。
 ///
-/// 超过 40 个字符的截短并加省略号（经验值：菜单一行放得下的长度）。
+/// 超过 40 个字符的截短并加省略号（菜单一行放得下的长度）。
 pub(crate) fn stash_title(stash: &Stash) -> String {
     let message = stash
         .message
@@ -397,9 +441,19 @@ impl App {
             .or(self.git.remotes.first());
         let remote = self.git.publish_remote.clone().or(fallback.cloned());
         if remote.is_none() {
-            self.notify(t!("git-push-no-remote"));
+            self.notify(NoticeKind::Warning, t!("git-push-no-remote"));
         }
         remote.map(PushIntent::Publish)
+    }
+
+    /// 拉取、同步时是否变基（设置 `git.pull`）；按 Git 的配置时为 `None`。
+    pub(in crate::app) fn pull_mode(&self) -> Option<bool> {
+        self.config.git_pull.unwrap_or_default().rebase()
+    }
+
+    /// 拉取当前分支时实际是否变基：设置指明了方式时按设置，否则按 Git 的配置。
+    pub(in crate::app) fn pulls_with_rebase(&self) -> bool {
+        self.pull_mode().unwrap_or(self.git.pull_rebase)
     }
 
     pub(in crate::app) fn has_upstream(&self) -> bool {
@@ -409,11 +463,6 @@ impl App {
             .any(|b| b.current && b.upstream.is_some())
     }
 
-    /// 拉取当前分支时是否变基：设置指明了方式时按设置，否则按 Git 自己的配置。
-    pub(in crate::app) fn pull_mode(&self) -> Option<bool> {
-        self.config.git_pull.unwrap_or_default().rebase()
-    }
-
     /// 执行提交视图「⋯」里的 Git 操作 `command`。
     pub(in crate::app) fn run_branch_command(&mut self, command: MenuCommand) {
         use MenuCommand::*;
@@ -421,9 +470,10 @@ impl App {
             GitFetch => self.git_operate(t!("git-op-fetch").into(), |git, root| {
                 git.operate(root, &["fetch", "--all", "--prune"])
             }),
-            GitPull | GitPullRebase => {
+            GitPull | GitPullRebase | GitPullMerge => {
                 let (what, rebase) = match command {
                     GitPullRebase => (t!("git-op-pull-rebase"), Some(true)),
+                    GitPullMerge => (t!("git-op-pull-merge"), Some(false)),
                     _ => (t!("git-op-pull"), self.pull_mode()),
                 };
                 self.git_operate_then(what.into(), move |git, root| {
@@ -488,13 +538,21 @@ impl App {
         }
     }
 
+    /// 把分支 `name` 合并到当前分支。
+    pub(in crate::app) fn git_merge_branch(&mut self, name: String) {
+        self.git_operate(
+            t!("git-op-merge", name = name.as_str()),
+            move |git, root| git.operate(root, &["merge", "--no-edit", "--end-of-options", &name]),
+        );
+    }
+
     /// 对分支 `branch` 执行操作菜单中的 `op`。
     pub(in crate::app) fn run_branch_op(&mut self, op: BranchOp, branch: Branch) {
         let name = branch.name.clone();
         match op {
             // 分支已经在其他工作树里签出：git 不允许重复签出，改为切到该工作树。
             BranchOp::Checkout if let Some(i) = self.git.worktree_holding(local_name(&branch)) => {
-                self.open_worktree(i, false);
+                self.open_worktree_asking(i);
             }
             BranchOp::NewWorktree => self.new_worktree_for(&branch),
             BranchOp::Checkout if branch.remote => {
@@ -524,20 +582,18 @@ impl App {
             BranchOp::NewFrom => {
                 self.open_branch_dialog(Some(name), None);
             }
-            BranchOp::Merge => self.git_operate(
-                t!("git-op-merge", name = name.as_str()),
-                move |git, root| {
-                    git.operate(root, &["merge", "--no-edit", "--end-of-options", &name])
-                },
-            ),
+            BranchOp::Merge => self.git_merge_branch(name),
             BranchOp::Rebase => self.git_operate(
                 t!("git-op-rebase-onto", name = name.as_str()),
                 move |git, root| git.operate(root, &["rebase", "--end-of-options", &name]),
             ),
             BranchOp::Rename => self.open_rename_prompt(name),
+            BranchOp::CopyName => {
+                self.flash(t!("git-branch-copied", name = name.as_str()));
+                self.set_clipboard(name, false);
+            }
             BranchOp::Delete => self.confirm_delete_branch(name),
             BranchOp::Compare => self.git_compare_branch(&name),
-            BranchOp::CopyName => self.set_clipboard(name, false),
         }
     }
 
@@ -549,9 +605,14 @@ impl App {
         self.git_operate(
             t!("git-op-checkout", name = local.as_str()),
             move |git, root| {
-                git.operate(root, &stash_args(&message))?;
-                run_switch(git, root, &branch.name, &local, track)
-                    .map_err(|error| restored_error(git, root, &error))
+                let stashed = stash_changes(git, root, &message)?;
+                run_switch(git, root, &branch.name, &local, track).map_err(|error| {
+                    if stashed {
+                        restored_error(git, root, &error)
+                    } else {
+                        error
+                    }
+                })
             },
         );
     }
@@ -567,11 +628,8 @@ impl App {
             let Err(refused) = run_switch(git, root, &branch.name, &local, track) else {
                 return Ok((String::new(), Then::Nothing));
             };
-            // 没有可储藏的内容时 `stash push` 同样成功：比较储藏的顶端，避免恢复无关的旧储藏。
-            let tip = |git: &Git| git.operate(root, &["rev-parse", "-q", "--verify", "refs/stash"]);
-            let before = tip(git).ok();
-            // 储藏失败时（例如合并未完成）报告的仍是切换失败的原因。
-            if git.operate(root, &stash_args(&message)).is_err() || tip(git).ok() == before {
+            // 储藏失败（例如合并未完成）或没有可储藏的内容时，报告的仍是切换失败的原因。
+            if !stash_changes(git, root, &message).unwrap_or(false) {
                 return Err(refused);
             }
             run_switch(git, root, &branch.name, &local, track)
@@ -580,8 +638,7 @@ impl App {
                 return Ok((String::new(), Then::Nothing));
             };
             // 恢复失败不一定有冲突：未跟踪的文件在新分支上已存在时，git 不写冲突标记。
-            let unmerged = ["diff", "--name-only", "--diff-filter=U"];
-            let conflicted = git.operate(root, &unmerged).is_ok_and(|f| !f.is_empty());
+            let conflicted = git.has_unmerged(root);
             let branch = local.as_str();
             let warning = if conflicted {
                 t!("git-switch-carry-conflict", branch = branch)
@@ -770,11 +827,15 @@ impl App {
         let id = self.git.branch.started;
         let wake = self.link.proxy.clone();
         let questions = self.git.branch.questions.0.clone();
+        // 凭据只为本机运行的 `git` 保存：远端主机和发行版中的 `git` 访问不到本机的凭据存储。
+        let remember = self.config.git_remember_credentials != Some(false)
+            && winc_editor::git::runs_here(&dir);
         self.spawn_git(UserEvent::GitOperated, move |tool| {
             let result = match tool {
                 Ok(git) => {
                     // 端点只在操作期间存在，`listener` 在本分支结束时被丢弃。
-                    let listener = wake.and_then(|proxy| question::listen(proxy, questions, id));
+                    let listener =
+                        wake.and_then(|proxy| question::listen(proxy, questions, id, remember));
                     let askpass = listener.as_ref().and_then(Listener::askpass);
                     work(&git.with_askpass(askpass), &dir)
                 }
@@ -802,6 +863,15 @@ impl App {
     pub(in crate::app) fn poll_branch_ops(&mut self) {
         while let Ok(done) = self.git.branch.results.1.try_recv() {
             self.end_git_questions(done.id);
+            if self
+                .git
+                .branch
+                .cancel
+                .as_ref()
+                .is_some_and(|(id, _)| *id == done.id)
+            {
+                self.git.branch.cancel = None;
+            }
             // 做的时候换了目录（换的时候 `running` 已经清掉，见 `git_folder_changed`）：只说一声在
             // 哪个仓库里做完了；新建的工作树仍然打开，检查完的不再移除。换回原来的目录、又起了新
             // 操作时根目录对得上但不是正在做的这个，同样按旧结果处理，不清掉新操作的 `running`。
@@ -815,9 +885,10 @@ impl App {
                         Then::ConfirmRemove(_)
                         | Then::ConfirmForcePush(_)
                         | Then::ConfirmForceDelete(_)
-                        | Then::RebasePlan(_),
+                        | Then::RebasePlan(_)
+                        | Then::History(_),
                     )) => {}
-                    Ok((_, Then::Warn(warning))) => self.notify(warning),
+                    Ok((_, Then::Warn(warning))) => self.notify(NoticeKind::Warning, warning),
                     Ok((_, then)) => {
                         self.flash(t!("git-op-done-in", name = name, what = done.what));
                         // 已经换了目录：当前窗口不再换过去，在新窗口打开。
@@ -828,13 +899,15 @@ impl App {
                     Err(e) => {
                         let what = done.what;
                         let message = t!("git-op-failed-in", name = name, what = &what, error = e);
-                        self.report_git_failure(&what, message);
+                        self.report_git_failure(Some(&root), &what, message);
                     }
                 }
                 continue;
             }
             self.git.branch.running = None;
-            self.git.logs_outdated |= done.result.is_ok();
+            // 只读出范围、要推送的提交时仓库没有变化，日志不必重读。
+            let read = matches!(done.result, Ok((_, Then::RebasePlan(_) | Then::History(_))));
+            self.git.logs_outdated |= done.result.is_ok() && !read;
             // 操作由表单对话框发起时：成功则关闭对话框，失败则在对话框中显示原因。
             let error = done.result.as_ref().err().map(String::as_str);
             if self.form_operation_done(done.id, error) && error.is_some() {
@@ -843,8 +916,9 @@ impl App {
             match done.result {
                 Ok((_, Then::ConfirmRemove(check))) => self.confirm_remove_worktree(check),
                 Ok((_, Then::ConfirmForcePush(count))) => self.confirm_force_push(count),
-                Ok((_, Then::Warn(warning))) => self.notify(warning),
+                Ok((_, Then::Warn(warning))) => self.notify(NoticeKind::Warning, warning),
                 Ok((_, Then::RebasePlan(plan))) => self.open_rebase_dialog(*plan),
+                Ok((_, Then::History(loaded))) => self.history_loaded(*loaded),
                 Ok((_, Then::ConfirmForceDelete(name))) => self.confirm_force_delete_branch(name),
                 Ok((summary, then)) => {
                     if summary.is_empty() {
@@ -861,7 +935,7 @@ impl App {
                 Err(e) => {
                     let what = done.what;
                     let message = t!("git-op-failed", what = &what, error = e);
-                    self.report_git_failure(&what, message);
+                    self.report_git_failure(done.root.as_deref(), &what, message);
                 }
             }
             // 切换分支、拉取、合并都会改工作区里的文件。
@@ -874,6 +948,16 @@ impl App {
 /// 返回储藏工作区和暂存区改动（含未跟踪的文件）的 git 参数。
 fn stash_args(message: &str) -> [&str; 5] {
     ["stash", "push", "--include-untracked", "--message", message]
+}
+
+/// 储藏工作区和暂存区里的改动（含未跟踪的文件），返回是否新建了储藏。
+///
+/// 没有可储藏的内容时 `stash push` 同样成功，因此比较储藏的顶端：没有新建储藏时，调用方不能
+/// 执行 `stash pop`，否则恢复的是无关的旧储藏。
+fn stash_changes(git: &Git, root: &Path, message: &str) -> Result<bool, String> {
+    let before = git.stash_tip(root);
+    git.operate(root, &stash_args(message))?;
+    Ok(git.stash_tip(root) != before)
 }
 
 /// 切换到本地分支 `local`；`track` 时新建跟踪远程分支 `name` 的本地分支。

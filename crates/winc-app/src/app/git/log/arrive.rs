@@ -1,8 +1,84 @@
 //! 日志标签接收后台返回的结果：一批提交、详情、所在分支、比较的文件、差异和补丁。
 
 use super::*;
+use crate::app::NoticeKind;
+
+/// 点击尚未读取到的父提交或提交图连线时，最多再读取的提交数（个）。
+///
+/// 有约束：每批取已读取的条数（见 [`winc_editor::git::log::BATCH`]），从第一批起再读约五批即达到
+/// 上限；更远的提交用「转到修订版」直接定位。
+pub(super) const LOG_SEEK_LIMIT: usize = 10_000;
+
+/// 自动读取更多历史以定位提交的目标。
+#[derive(Debug, Clone)]
+pub(super) enum SeekTarget {
+    /// 逐行追溯或「转到修订版」打开日志后按提交号定位，直到读取完全部历史。
+    Commit(String),
+    /// 点击父提交或提交图连线后定位，读取到 `limit` 个提交时放弃。
+    Bounded { goal: SeekGoal, limit: usize },
+}
+
+/// 点击父提交或提交图连线后要定位的提交。
+#[derive(Debug, Clone)]
+pub(in crate::app) enum SeekGoal {
+    /// 父提交（完整提交号）。
+    Parent(String),
+    /// 第 `row` 行的提交图连线 `line` 向下走到的提交。
+    Line { row: usize, line: u32 },
+}
+
+impl SeekGoal {
+    /// 目标在 `view` 中的行号；尚未读取到时为 `None`。
+    fn row_in(&self, view: &winc_editor::git::log::LogView) -> Option<usize> {
+        match self {
+            SeekGoal::Parent(oid) => view.commits.iter().position(|c| c.oid == *oid),
+            SeekGoal::Line { row, line } => details::log_line_target_in(view, *row, *line),
+        }
+    }
+
+    /// 读取完或达到上限仍未找到目标时的说明。
+    fn missing(&self) -> &'static str {
+        match self {
+            SeekGoal::Parent(_) => t!("git-log-parent-not-loaded"),
+            SeekGoal::Line { .. } => t!("git-log-target-not-loaded"),
+        }
+    }
+}
 
 impl App {
+    /// 当前日志标签是否正在为父提交或提交图连线读取更多历史；进度显示在标题栏。
+    pub(crate) fn log_seeking(&self) -> bool {
+        let Some(id) = self.log_doc().map(|d| d.id) else {
+            return false;
+        };
+        matches!(self.git.log.seek, Some((doc, SeekTarget::Bounded { .. })) if doc == id)
+    }
+
+    /// 取消当前日志标签中为父提交或提交图连线读取更多历史。
+    pub(super) fn cancel_log_seek(&mut self) {
+        if self.log_seeking() {
+            self.git.log.seek = None;
+        }
+    }
+
+    /// 读取更多历史，直到找到 `goal` 后跳转过去，或再读取 `max_extra` 个提交仍未找到时放弃。
+    pub(in crate::app) fn seek_log(&mut self, goal: SeekGoal, max_extra: usize) {
+        let Some((id, count, complete)) = self.log_doc().and_then(|d| {
+            let v = d.log.as_deref()?;
+            Some((d.id, v.commits.len(), v.complete))
+        }) else {
+            return;
+        };
+        if complete {
+            self.flash(goal.missing());
+            return;
+        }
+        let limit = count.saturating_add(max_extra);
+        self.git.log.seek = Some((id, SeekTarget::Bounded { goal, limit }));
+        self.load_log(id);
+        self.request_redraw();
+    }
+
     /// 接收后台返回的结果。
     pub(in crate::app) fn poll_log(&mut self) {
         while let Ok(loaded) = self.git.log.results.1.try_recv() {
@@ -10,7 +86,10 @@ impl App {
                 Loaded::GoTo { revision, result } => match result {
                     Ok((oid, listed)) => self.show_log_commit(&oid, !listed),
                     Err(error) => {
-                        self.notify(t!("git-go-to-failed", revision = revision, error = error));
+                        self.notify(
+                            NoticeKind::Error,
+                            t!("git-go-to-failed", revision = revision, error = error),
+                        );
                     }
                 },
                 Loaded::Commits {
@@ -28,8 +107,7 @@ impl App {
                 } => {
                     self.git.log.fetching.remove(&oid);
                     let Some(view) = self
-                        .editor
-                        .document_mut(doc)
+                        .log_document_mut(doc)
                         .and_then(|d| d.log.as_deref_mut())
                     else {
                         continue;
@@ -72,7 +150,7 @@ impl App {
                     self.git.log.waiting = None;
                     if self.git.log.open_first.as_deref() == Some(oid.as_str()) {
                         self.git.log.open_first = None;
-                        if let Some(&first) = self.log_file_order().first() {
+                        if let Some(first) = self.log_first_file() {
                             self.open_log_file(first);
                         }
                     }
@@ -83,18 +161,18 @@ impl App {
                         self.focus = Focus::Editor;
                         self.relayout();
                     }
-                    Err(e) => self.notify(e),
+                    Err(e) => self.notify(NoticeKind::Error, e),
                 },
                 Loaded::Patch { oid, result } => match result {
                     Ok(patch) => {
                         self.set_clipboard(patch, false);
                         self.flash(t!("git-log-copied-patch", commit = short(&oid)));
                     }
-                    Err(e) => self.notify(t!("git-log-patch-failed", error = e)),
+                    Err(e) => self.notify(NoticeKind::Error, t!("git-log-patch-failed", error = e)),
                 },
                 Loaded::Branches { doc, oid, result } => {
                     self.git.log.branches_fetching.remove(&oid);
-                    let view = self.editor.document_mut(doc);
+                    let view = self.log_document_mut(doc);
                     let Some(view) = view.and_then(|d| d.log.as_deref_mut()) else {
                         continue;
                     };
@@ -111,8 +189,9 @@ impl App {
                     files,
                 } => {
                     let Some(compare) = self
-                        .editor
-                        .document_mut(doc)
+                        .git
+                        .panel
+                        .doc_mut(&mut self.editor, doc)
                         .and_then(|d| d.log.as_deref_mut()?.compare.as_mut())
                         .filter(|c| c.from == from && c.to == to)
                     else {
@@ -127,9 +206,37 @@ impl App {
                         }
                     }
                 }
+                Loaded::CompareRevision {
+                    doc,
+                    request,
+                    revision,
+                    result,
+                } => {
+                    let Some(view) = self
+                        .log_document_mut(doc)
+                        .and_then(|d| d.log.as_deref_mut())
+                        .filter(|view| view.compare_request == request)
+                    else {
+                        continue;
+                    };
+                    // 无法解析或读取失败时只提示原因，日志保持原样。
+                    match result {
+                        Ok(compare) => {
+                            view.compare_request += 1;
+                            view.compare = Some(compare);
+                            view.details_scroll = 0.0;
+                            self.git.log.file = None;
+                            self.git.log.waiting = None;
+                        }
+                        Err(error) => self.notify(
+                            NoticeKind::Error,
+                            t!("git-compare-failed", revision = revision, error = error),
+                        ),
+                    }
+                }
                 Loaded::Diff { request, .. } if request != self.git.log.diff_request => {}
-                // 等待结果期间更换了目录：结果属于旧仓库，不在此处打开标签。
-                Loaded::Diff { source, .. } if self.git.root.as_ref() != Some(&source.root) => {}
+                // 等待结果期间关掉了那个仓库的日志：不在此处打开标签。
+                Loaded::Diff { source, .. } if !self.log_open_in(&source.root) => {}
                 Loaded::Diff {
                     source,
                     file,
@@ -137,22 +244,21 @@ impl App {
                     view,
                     ..
                 } => match view {
-                    Ok(view) => {
-                        // 只在新建差异标签时打开侧栏的文件树，之后保留用户对侧栏的选择。
-                        let new_tab = (self.git.log.preview)
-                            .and_then(|id| self.editor.document(id))
-                            .is_none();
+                    Ok(mut view) => {
+                        // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
+                        view.banner = Some(winc_editor::diff_view::DiffBanner {
+                            version: source.version.clone(),
+                            subject: source.subject.clone(),
+                            detail: source.detail.clone(),
+                        });
                         let index =
                             self.editor
                                 .show_diff_in(self.git.log.preview, &title, *view, None);
                         self.git.log.preview = Some(self.editor.documents[index].id);
                         self.select_log_diff(source, file);
-                        if new_tab {
-                            self.set_sidebar_view(crate::layout::SidebarView::Commit);
-                            self.set_sidebar(true);
-                        }
+                        self.sync_log_files_panel();
+                        self.reveal_log_files_selected();
                         self.relayout();
-                        self.reveal_log_diff_file();
                         self.clamp_scroll();
                         self.land_diff_file();
                     }
@@ -174,8 +280,9 @@ impl App {
         stream: Option<LogStream>,
     ) {
         let Some(view) = self
-            .editor
-            .document_mut(doc)
+            .git
+            .panel
+            .doc_mut(&mut self.editor, doc)
             .and_then(|d| d.log.as_deref_mut())
         else {
             return;
@@ -193,32 +300,56 @@ impl App {
                 return;
             }
         };
-        // 查找逐行追溯点击的提交：已改选其他提交时不再查找；尚未读取到时继续读取下一批，
-        // 读取到后选中，读取完仍未找到时按第一批处理（选中 `HEAD`）。
+        // 处理等待定位的目标：逐行追溯按提交号查找，父提交与提交图连线在上限内继续读取。
         let seek = match self.git.log.seek.take() {
-            Some((id, oid)) if id == doc => {
-                Some(oid).filter(|oid| view.details.as_ref().is_some_and(|d| d.oid == *oid))
-            }
+            Some((id, target)) if id == doc => Some(target),
             other => {
                 self.git.log.seek = other;
                 None
             }
         };
-        if let Some(oid) = &seek {
-            if let Some(row) = view.commits.iter().position(|c| c.oid == *oid) {
-                if self.editor.active().is_some_and(|d| d.id == doc) {
-                    self.select_log_row(row);
+        let commit_seek = match seek {
+            Some(SeekTarget::Commit(oid)) => {
+                if view.details.as_ref().is_some_and(|d| d.oid == oid) {
+                    if let Some(row) = view.commits.iter().position(|c| c.oid == oid) {
+                        if self.log_doc().is_some_and(|d| d.id == doc) {
+                            self.select_log_row(row);
+                        }
+                        return;
+                    }
+                    if !view.complete {
+                        self.git.log.seek = Some((doc, SeekTarget::Commit(oid)));
+                        self.load_log(doc);
+                        return;
+                    }
+                    true
+                } else {
+                    false
                 }
-                return;
             }
-            if !view.complete {
-                self.git.log.seek = Some((doc, oid.clone()));
+            Some(SeekTarget::Bounded { goal, limit }) => {
+                if let Some(row) = goal.row_in(view) {
+                    if self.log_doc().is_some_and(|d| d.id == doc) {
+                        // 沿连线跳转与直接点击连线一样，先退出比较。
+                        if matches!(goal, SeekGoal::Line { .. }) {
+                            self.clear_log_compare();
+                        }
+                        self.jump_log_row(row);
+                    }
+                    return;
+                }
+                if view.complete || view.commits.len() >= limit {
+                    self.flash(goal.missing());
+                    return;
+                }
+                self.git.log.seek = Some((doc, SeekTarget::Bounded { goal, limit }));
                 self.load_log(doc);
                 return;
             }
-        }
+            None => false,
+        };
         // 查找落空时（已读取完）仍需选中，此时到达的不一定是第一批。
-        if view.selected.is_some() || !(first || seek.is_some()) {
+        if view.selected.is_some() || !(first || commit_seek) {
             return;
         }
         // 第一批到达时选中重新读取前选中的提交；不存在时选中 `HEAD`，仍不存在时选中第一个。
@@ -236,7 +367,7 @@ impl App {
             .or((!view.commits.is_empty()).then_some(0));
         // 保留详情：仍是同一提交时（刷新、`HEAD` 变化）无需重新读取，详情一栏不闪烁。
         let failed = view.error.is_some();
-        let active = self.editor.active().is_some_and(|d| d.id == doc);
+        let active = self.log_doc().is_some_and(|d| d.id == doc);
         if let Some(row) = row
             && active
         {

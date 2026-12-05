@@ -9,17 +9,50 @@ use winc_pty::protocol::Modes;
 
 use super::{App, Focus, os_bytes};
 
-/// 给 shell 用的路径：只有安全的字符时原样，否则用单引号包起来（里面的单引号写成 `'\''`）。
+/// 返回拖到终端上的 `path` 插入的文字：见 [`path_text`]，后跟一个空格。
+fn dropped_path_text(path: &Path) -> String {
+    format!("{} ", path_text(path))
+}
+
+/// 返回拖到或粘贴到终端中的文件 `path` 的文字：该文件在所在主机上的路径，按需加引号。
+///
+/// Windows 本机的路径按 Windows 命令行的规则加双引号（[`windows_quote`]），其余按 shell 的规则
+/// 加单引号（[`shell_quote`]）。
+pub(super) fn path_text(path: &Path) -> String {
+    let native = winc_backend::native_lossy(path);
+    if cfg!(windows) && !winc_backend::is_remote(path) {
+        windows_quote(&native)
+    } else {
+        shell_quote(Path::new(&*native))
+    }
+}
+
+/// 给 Windows 命令行用的路径：只有字母、数字和 `\ / : . _ -` 时原样，否则用双引号包起来。
+///
+/// Windows 的文件名中不能有 `"`，引号内不需要转义。
+fn windows_quote(path: &str) -> String {
+    let safe = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | ':' | '.' | '_' | '-');
+    if !path.is_empty() && path.chars().all(safe) {
+        path.to_owned()
+    } else {
+        format!("\"{path}\"")
+    }
+}
+
+/// 字符 `c` 在 shell 中是否不需要引号。
+pub(crate) fn shell_safe(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(
+            c,
+            '/' | '.' | '_' | '-' | '+' | ',' | ':' | '@' | '%' | '=' | '~'
+        )
+}
+
+/// 给 shell 用的路径：只有安全的字符（[`shell_safe`]）时原样，否则用单引号包起来（里面的
+/// 单引号写成 `'\''`）。
 pub(crate) fn shell_quote(path: &Path) -> String {
     let text = path.to_string_lossy();
-    let safe = |c: char| {
-        c.is_alphanumeric()
-            || matches!(
-                c,
-                '/' | '.' | '_' | '-' | '+' | ',' | ':' | '@' | '%' | '=' | '~'
-            )
-    };
-    if !text.is_empty() && text.chars().all(safe) {
+    if !text.is_empty() && text.chars().all(shell_safe) {
         return text.into_owned();
     }
     let mut out = String::with_capacity(text.len() + 2);
@@ -47,15 +80,18 @@ impl App {
         true
     }
 
-    /// 拖进窗口的文件松手在 (`x`, `y`) 处时是否交给终端：落在终端面板里，且有终端标签。
-    pub(crate) fn terminal_takes_drop(&self, x: f32, y: f32) -> bool {
-        self.layout.terminal.contains(x, y) && self.terminal.tab().is_some()
+    /// 拖进窗口的文件在 `(x, y)` 松手时所落入的终端栏。落在面板里且该栏有终端标签时返回栏序号。
+    pub(in crate::app) fn terminal_drop_group(&self, x: f32, y: f32) -> Option<usize> {
+        self.terminal_dock_at(x, y)?;
+        self.terminal_group_at(x, y)
+            .filter(|&at| !self.terminal.group_tabs(at).is_empty())
     }
 
-    /// 文件拖到了终端上（见 [`Self::terminal_takes_drop`]）：在光标处插入加好引号的路径，后面
-    /// 跟一个空格。
-    pub(crate) fn drop_path_on_terminal(&mut self, path: &Path) {
-        let text = format!("{} ", shell_quote(path));
+    /// 文件拖到了第 `group` 个终端栏（见 [`Self::terminal_drop_group`]）：在光标处插入加好引号的
+    /// 路径，后面跟一个空格。远端的文件插入在远端主机上的路径。松在不在用的一栏上时先改用那一栏。
+    pub(in crate::app) fn drop_path_on_terminal(&mut self, group: usize, path: &Path) {
+        self.focus_terminal_group(group);
+        let text = dropped_path_text(path);
         self.terminal_input(text.into_bytes());
         self.focus = Focus::Terminal;
         self.request_redraw();
@@ -103,7 +139,9 @@ impl App {
             self.terminal.pending_input = Some(bytes);
             self.new_terminal_tab();
         } else {
-            self.set_terminal_open(true);
+            let dock = self.terminal.group_dock(self.terminal.group_at);
+            self.reveal_terminal_dock(dock);
+            self.set_dock_open(dock, true);
             self.relayout();
             if self.terminal_restart_needs_confirm() {
                 // 不替用户结束还可能在运行的程序：说明原因，由用户自己重新启动。

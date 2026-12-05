@@ -1,10 +1,11 @@
-//! 文件行右侧操作按钮收进「⋯」时的几何与绘制。
+//! 改动行全名的溢出范围与绘制。
 
 use super::*;
 
 /// 计算鼠标停着的改动行写全名所需的溢出区域（见 [`CommitOverflow`]）。
 ///
-/// 文件行的「打开文件」「回滚」两个按钮跟在全名之后。名字放得下、正在拖动时返回 `None`。
+/// 显示全名时隐藏行尾的按钮、状态字母和增删行数。名字放得下、正在拖动或鼠标位于按钮原位时，
+/// 返回 `None`。
 /// 展开收起的动画途中，被展开、收起的行及其上方各行位置不变，仍显示全名；下方正在移动的行
 /// 返回 `None`。
 pub(in crate::view) fn commit_overflow(app: &App, frame: &mut Frame<'_>) -> Option<CommitOverflow> {
@@ -16,28 +17,24 @@ pub(in crate::view) fn commit_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
     let root = app.git.root.as_deref()?;
     let rows = app.commit_rows();
     let row = match app.pointer.hover {
+        // 鼠标经过分隔条移向全名时保持展开；在分隔条上按下仍由分隔条开始拖拽。
+        Hover::Splitter if app.over_commit_overflow_row(app.mouse().1) => {
+            app.active_commit_overflow()?.row
+        }
         Hover::Commit(
             CommitTarget::Dir(r)
             | CommitTarget::DirCheck(r)
+            | CommitTarget::Sticky(r, _)
             | CommitTarget::DirStage(r, _)
-            | CommitTarget::Sticky(r, _),
+            | CommitTarget::DirRevert(r),
         ) => r,
-        // 鼠标移到跟在全名后面的按钮上时，仍保持全名显示。同一文件在两组各有一行时按所在组取。
-        Hover::Commit(CommitTarget::FileIn(f, group)) => rows.file_row(f, Some(group))?,
         Hover::Commit(
             CommitTarget::File(f)
             | CommitTarget::Check(f)
             | CommitTarget::OpenFile(f)
-            | CommitTarget::RevertFile(f),
-        ) => rows.file_row(f, None)?,
-        Hover::Commit(CommitTarget::StageFile(f, on)) => {
-            let group = app.git.commit.staging().then_some(if on {
-                CommitGroup::Changes
-            } else {
-                CommitGroup::Staged
-            });
-            rows.file_row(f, group)?
-        }
+            | CommitTarget::RevertFile(f)
+            | CommitTarget::StageFile(f, _),
+        ) => app.commit_file_row_at(app.mouse().1, f)?,
         _ => return None,
     };
     if app
@@ -51,62 +48,28 @@ pub(in crate::view) fn commit_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
     }
     let list = app.commit_parts().list;
     let y = row_top(app, &rows, row, list);
-    let text = row_text(app, status, root, &rows, row)?;
+    let (mouse_x, mouse_y) = app.mouse();
+    if !(y..y + COMMIT_ROW).contains(&mouse_y) {
+        return None;
+    }
     let band = Rect::new(list.x + 8.0, y, list.w - 16.0, COMMIT_ROW);
+    let text_end = match row_actions(app, &rows, row) {
+        Some(targets) => {
+            let home = actions_home(band, targets.len(), 0.0);
+            // 按钮原位按鼠标坐标判断：命中区域是上一帧的，鼠标可能刚从名字移过来。
+            if (0..home.count).any(|i| home.rect(i).contains(mouse_x, mouse_y)) {
+                return None;
+            }
+            home.first.x - 4.0
+        }
+        None => band.right() - 6.0,
+    };
+    let text = row_text(app, status, root, (&rows, row))?;
     let end = name_end(app, frame, &text, band);
-    let window = app.layout.window.right() - 8.0;
-    let dir_action = if text.folder
-        && app.git.commit.staging()
-        && !app.git.commit.browse
-        && rows.group_of(row) != Some(CommitGroup::Conflicts)
-    {
-        let home = file_actions(band).1;
-        if end <= home.x - 4.0 {
-            return None;
-        }
-        let shift = (end + 4.0 - home.x).min(window - home.right());
-        Some(Rect::new(home.x + shift, home.y, home.w, home.h))
-    } else {
-        None
-    };
-    let (right, actions) = if let Some(button) = dir_action {
-        (button.right() + 4.0, None)
-    } else if text.folder {
-        if end <= band.right() - 6.0 {
-            return None;
-        }
-        ((end + 8.0).min(window), None)
-    } else if app.git.commit.browse {
-        // 浏览历史提交的文件时没有按钮：名字放不下（状态字母之前）时才写全名。
-        if end <= band.right() - END_CENTER * 2.0 {
-            return None;
-        }
-        ((end + 8.0).min(window), None)
-    } else {
-        // 文件行的按钮在名字之后：名字与按钮在原位放得下时不展开。按钮超出窗口时向左移回，
-        // 名字在按钮之前截断。
-        let (open, revert) = file_actions(band);
-        if end <= open.x - 4.0 {
-            return None;
-        }
-        let shift = (end + 4.0 - open.x).min(window - revert.right());
-        let moved = |r: Rect| Rect::new(r.x + shift, r.y, r.w, r.h);
-        let (open, revert) = (moved(open), moved(revert));
-        (revert.right() + 4.0, Some((open, revert)))
-    };
-    let clip = app
-        .commit_sticky(&rows)
-        .iter()
-        .find(|s| s.row == row)
-        .map_or(Rect::new(list.x, list.y, window - list.x, list.h), |s| {
-            Rect::new(
-                list.x,
-                list.y + s.level as f32 * COMMIT_ROW,
-                window - list.x,
-                COMMIT_ROW,
-            )
-            .intersect(Rect::new(list.x, list.y, window - list.x, list.h))
-        });
+    if end <= text_end {
+        return None;
+    }
+    let right = (end + 8.0).min(app.layout.window.right() - 8.0);
     let spill = (right > list.right()).then(|| {
         Rect::new(
             list.right(),
@@ -117,34 +80,26 @@ pub(in crate::view) fn commit_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
     });
     Some(CommitOverflow {
         row,
+        version: app.commit_rows_version(),
         y,
         spill,
-        clip,
-        actions,
-        dir_action,
     })
 }
 
-/// 返回第 `row` 行写全名时两个按钮离终点（「打开文件」在 `open`）还差的距离（逻辑像素）。
-///
-/// 按钮随名字滑出（名字还有 `name_lag` 未显示），同时从原位（[`file_actions`]）滑向终点
-/// （[`App::track_commit_actions`]），取两者中较大的距离：名字无需加长、只为按钮让出位置时，
-/// 名字不动，按钮仍然滑向终点。
-pub(super) fn actions_lag(app: &App, row: usize, band: Rect, open: Rect, name_lag: f32) -> f32 {
-    let slide = app.git.commit.actions_slide.filter(|&(r, _)| r == row);
-    let rest = slide.map_or(0.0, |(_, clock)| {
-        let (home, _) = file_actions(band);
-        (open.x - home.x).max(0.0) * (1.0 - clock.progress())
-    });
-    name_lag.max(rest)
+/// 返回改动列表第 `row` 行（`rows` 的下标）行尾的按钮；组标题和没有按钮的行返回 `None`。
+pub(super) fn row_actions(app: &App, rows: &CommitRows, row: usize) -> Option<RowActions> {
+    match rows.get(row)? {
+        CommitRow::File { index, .. } => Some(file_row_actions(app, rows.group_of(row), *index)),
+        CommitRow::Dir { group, .. } => dir_row_actions(app, *group, row),
+        CommitRow::Group(_) => None,
+    }
 }
 
 /// 返回名字显示出的宽度：内容宽 `width`，截短时可用宽度为 `room`（写全名时为 `None`）。
 ///
 /// 截短后仍然放不下的名字（不能再缩短的文件名、目录名）在 `room` 处淡出，显示出的宽度为
-/// `room`。名字的过渡按显示出的宽度进行：写全名时从截断处滑出，按钮随之移动；内容不变时
-/// 同样有过渡。
-pub(super) fn shown_width(width: f32, room: Option<f32>) -> f32 {
+/// `room`。写全名时从截断处逐渐增加显示宽度，内容不变时也可过渡。
+pub(in crate::view::git) fn shown_width(width: f32, room: Option<f32>) -> f32 {
     room.map_or(width, |room| width.min(room))
 }
 
@@ -153,11 +108,11 @@ pub(super) fn name_end(app: &App, frame: &mut Frame<'_>, text: &RowText, band: R
     let name_w = if text.folder {
         dir_label_width(app, frame, &text.name)
     } else {
-        frame.measure(FontKind::Ui, app.fonts.ui, &text.name)
+        frame.measure(Font::ui(app.fonts.ui), &text.name)
     };
     let mut end = band.x + text.offset + name_w;
     if let Some(dir) = &text.dir {
-        end += 8.0 + frame.measure(FontKind::Ui, app.fonts.ui_small, dir);
+        end += 8.0 + frame.measure(Font::ui(app.fonts.ui_small), dir);
     }
     end
 }
@@ -171,9 +126,7 @@ pub(in crate::view) fn draw_commit_overflow(app: &App, frame: &mut Frame<'_>) {
         row,
         y,
         spill: Some(spill),
-        clip: row_clip,
-        actions,
-        dir_action,
+        ..
     }) = app.git.commit.overflow
     else {
         return;
@@ -182,32 +135,16 @@ pub(in crate::view) fn draw_commit_overflow(app: &App, frame: &mut Frame<'_>) {
         return;
     };
     let rows = app.commit_rows();
-    let Some(text) = row_text(app, status, root, &rows, row) else {
+    let Some(text) = row_text(app, status, root, (&rows, row)) else {
         return;
     };
-    let Some(view) = app.git.commit.names.peek(&name_key(status, &rows[row])) else {
+    let Some(view) = app.git.commit.names.peek(&name_key(status, &rows, row)) else {
         return;
     };
     let list = app.commit_parts().list;
     let band = Rect::new(list.x + 8.0, y, list.w - 16.0, COMMIT_ROW);
     let x = band.x + text.offset;
-    // 按钮跟着名字移动（见 `draw_row`），露出的部分到按钮为止；目录行露到名字后面 8。
-    let parts = full_parts(&text);
-    let width = parts_width(app, frame, &parts, text.folder);
-    let lag = match actions {
-        Some((open, _)) => actions_lag(app, row, band, open, width - view.width),
-        None => width - view.width,
-    };
-    let actions = actions.map(|(open, revert)| {
-        let back = |r: Rect| Rect::new(r.x - lag, r.y, r.w, r.h);
-        (back(open), back(revert))
-    });
-    let dir_action = dir_action.map(|r| Rect::new(r.x - lag, r.y, r.w, r.h));
-    let right = match actions {
-        Some((_, revert)) => revert.right() + 4.0,
-        None => dir_action.map_or(x + view.width + 8.0, |r| r.right() + 4.0),
-    }
-    .min(spill.right());
+    let right = (x + view.width + 8.0).min(spill.right());
     if right <= spill.x {
         return;
     }
@@ -215,52 +152,37 @@ pub(in crate::view) fn draw_commit_overflow(app: &App, frame: &mut Frame<'_>) {
     // 穿过全名；滚动条在这一行上下的部分正常显示。
     let left = list.right() - SCROLLBAR_HIT;
     let spill = Rect::new(left, spill.y, right - left, spill.h);
-    let p = app.palette;
     let radii = [0.0, RADIUS_ROW, RADIUS_ROW, 0.0];
-    // 先垫一层侧栏底色，再叠半透明的悬停色，与列表里那一行的底色相同。
-    frame.rect_corners(spill, p.sidebar_bg, radii, row_clip);
+    // 先垫一层侧栏底色，再叠当前仓库一节的底色（多仓库时）和半透明的悬停色，与列表里那一行的
+    // 底色相同。
+    frame.rect_corners(spill, radii, row_base(app), spill);
     if let Some(color) = text.shade {
-        frame.rect_corners(spill, color, radii, row_clip);
+        frame.rect_corners(spill, radii, color, spill);
     }
-    let clip = Rect::new(spill.x, y, spill.w, COMMIT_ROW).intersect(row_clip);
-    // 有按钮时名字在按钮之前截断。
-    let text_end = actions.map(|(open, _)| open.x).or(dir_action.map(|r| r.x));
-    let text_clip = text_end.map_or(clip, |end| {
-        Rect::new(clip.x, clip.y, (end - 4.0 - clip.x).max(0.0), clip.h)
-    });
+    let clip = Rect::new(spill.x, y, spill.w, COMMIT_ROW);
+    let parts = full_parts(&text);
     let style = (x, band, text.folder, text.color);
-    draw_name(app, frame, style, (&parts, &view), text_clip);
-    if let (Some(actions), CommitRow::File { index, .. }) = (actions, &rows[row]) {
-        let targets = file_action_targets(app, rows.group_of(row), *index);
-        draw_file_actions(app, frame, actions, targets, clip);
-    }
-    if let Some(rect) = dir_action {
-        let target = CommitTarget::DirStage(row, rows.group_of(row) != Some(CommitGroup::Staged));
-        let on = app.pointer.hover == Hover::Commit(target);
-        draw_button(frame, p, rect, clip, on, false);
-        let color = if on { p.text } else { p.text_muted };
-        draw_action_icon(frame, target, center(rect), color, clip);
-    }
+    draw_name(app, frame, style, (&parts, &view), clip);
 }
 
 /// 绘制鼠标移开后正在收回、还伸在侧栏外面的改动行名字：不响应点击，收回到侧栏边缘时消失。
 ///
 /// 底色和列表里的那一段一起淡出（`retracting_color`），写的是收回前的全名，与文件树相同。
 pub(in crate::view) fn draw_commit_overflow_closing(app: &App, frame: &mut Frame<'_>) {
-    if !app.commit_shown() || !app.git.commit.names.moving() {
+    if !app.commit_shown() || !app.idle_pointer() || !app.git.commit.names.moving() {
         return;
     }
     let (Some(status), Some(root)) = (app.git.status.as_ref(), app.git.root.as_deref()) else {
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     let rows = app.commit_rows();
     let list = app.commit_parts().list;
     let open = app.git.commit.overflow.map(|o| o.row);
     let window = app.layout.window.right() - 8.0;
     let focused = app.focus == Focus::CommitList;
     for (key, view) in app.git.commit.names.moving_rows() {
-        let Some(row) = (0..rows.len()).find(|&i| name_key(status, &rows[i]) == key) else {
+        let Some(row) = (0..rows.len()).find(|&i| name_key(status, &rows, i) == key) else {
             continue;
         };
         if Some(row) == open
@@ -273,7 +195,7 @@ pub(in crate::view) fn draw_commit_overflow_closing(app: &App, frame: &mut Frame
         {
             continue;
         }
-        let Some(text) = row_text(app, status, root, &rows, row) else {
+        let Some(text) = row_text(app, status, root, (&rows, row)) else {
             continue;
         };
         let y = row_top(app, &rows, row, list);
@@ -286,15 +208,15 @@ pub(in crate::view) fn draw_commit_overflow_closing(app: &App, frame: &mut Frame
         let left = list.right() - SCROLLBAR_HIT;
         let rect = Rect::new(left, y + 1.0, right - left, COMMIT_ROW - 2.0);
         let radii = [0.0, RADIUS_ROW, RADIUS_ROW, 0.0];
-        frame.rect_corners(rect, p.sidebar_bg, radii, rect);
+        frame.rect_corners(rect, radii, row_base(app), rect);
         let selected = match &rows[row] {
             CommitRow::File { index, .. } => {
-                app.commit_row_selected(&status.entries[*index].path, rows.group_of(row))
+                app.commit_file_row_selected(&rows, row, *index, &status.entries[*index])
             }
             _ => false,
         };
         if let Some(color) = retracting_color(p, selected, focused, view.progress) {
-            frame.rect_corners(rect, color, radii, rect);
+            frame.rect_corners(rect, radii, color, rect);
         }
         let clip = Rect::new(rect.x, y, rect.w, COMMIT_ROW);
         // 收回前的全名：相同的前缀不淡，其余随过渡淡出。内容没变（只是宽度在收）时照写全名。
@@ -315,5 +237,15 @@ pub(in crate::view) fn draw_commit_overflow_closing(app: &App, frame: &mut Frame
         } else {
             draw_file_parts(app, frame, (x, band), &parts, (text.color, alpha), clip);
         }
+    }
+}
+
+/// 当前仓库改动行底下的颜色：侧栏底色，多仓库时叠上当前仓库一节的底色（见
+/// `others::current_fill`）。伸出侧栏的全名先垫这一层，与列表里那一行连成一色。
+fn row_base(app: &App) -> Color {
+    let p = &*app.palette;
+    match app.commit_shows_others() {
+        true => crate::view::workspace::panel::over(p.sidebar_bg, others::current_fill(app)),
+        false => p.sidebar_bg,
     }
 }

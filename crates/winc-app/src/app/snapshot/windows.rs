@@ -17,16 +17,13 @@ fn normal_winc() -> Winc {
             config_path: None,
             state_path: None,
             backup_root: None,
+            themes: std::sync::Arc::new(crate::theme::Themes::built_in()),
         }),
     )
 }
 
 fn target(path: &Path) -> crate::cli::Target {
-    crate::cli::Target {
-        path: path.to_path_buf(),
-        line: None,
-        col: None,
-    }
+    crate::cli::Target::path(path.to_path_buf())
 }
 
 /// 两个窗口：第一个开着 `name` 目录里的 `src/main.rs`，第二个在开始页。
@@ -57,7 +54,7 @@ fn closing_and_reopening_the_macos_window_keeps_projects_and_tabs() {
     let id = app.editor.active().unwrap().id;
     app.config.hot_exit = Some(false);
     app.run(Command::Insert("// 未保存\n".into()));
-    app.terminal.open = true;
+    app.set_terminal_open(true);
 
     app.request_close_window();
     assert!(app.window.hidden && app.closing.prompt.is_none());
@@ -71,7 +68,7 @@ fn closing_and_reopening_the_macos_window_keeps_projects_and_tabs() {
     assert_eq!(app.editor.root(), Some(root.as_path()));
     assert_eq!(app.editor.active().unwrap().id, id);
     assert!(app.editor.active().unwrap().is_dirty());
-    assert!(app.terminal.open);
+    assert!(app.terminal.primary.open);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -132,6 +129,7 @@ fn closing_the_shared_window_preserves_projects_and_tabs_for_restart() {
         config_path: None,
         state_path: Some(state_path.clone()),
         backup_root: None,
+        themes: std::sync::Arc::new(crate::theme::Themes::built_in()),
     };
     let mut winc = Winc::new(None, Some(template));
     let mut keys = Vec::new();
@@ -343,7 +341,7 @@ fn launch_opens_each_directory_and_preserves_projects_that_are_not_blank() {
     let nested = root.join("src");
     let mut winc = normal_winc();
     let with_terminal = winc.add_detached(blank_app(false));
-    winc.app(with_terminal).terminal.open = true;
+    winc.app(with_terminal).set_terminal_open(true);
     let pending_close = winc.add_detached(blank_app(false));
     winc.app(pending_close).deferred_close = Some(CloseRequest::CloseProject);
     let empty = winc.add_detached(blank_app(false));
@@ -364,7 +362,7 @@ fn launch_opens_each_directory_and_preserves_projects_that_are_not_blank() {
         "Cargo.toml"
     );
     assert_eq!(winc.app(keys[3]).editor.root(), Some(nested.as_path()));
-    assert!(winc.app(with_terminal).terminal.open);
+    assert!(winc.app(with_terminal).terminal.primary.open);
     assert!(winc.app(with_terminal).editor.root().is_none());
     assert!(winc.app(pending_close).editor.root().is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -501,6 +499,7 @@ fn other_windows_are_remembered_at_quit_and_reopened_at_launch() {
         config_path: None,
         state_path: Some(state_path.clone()),
         backup_root: None,
+        themes: std::sync::Arc::new(crate::theme::Themes::built_in()),
     };
     let mut winc = Winc::new(None, Some(template.clone()));
     let a = winc.add_detached(app_with(&first, false));
@@ -546,6 +545,7 @@ fn folderless_backups_restore_beside_the_last_folder() {
         config_path: None,
         state_path: None,
         backup_root: Some(root.clone()),
+        themes: std::sync::Arc::new(crate::theme::Themes::built_in()),
     };
     let mut winc = Winc::new(None, Some(template.clone()));
     let a = winc.add_detached(app_with(&folder, false));
@@ -768,7 +768,7 @@ fn the_title_bar_setting_applies_at_once() {
 fn windows_share_one_background_layer() {
     let (mut winc, a, b, dir) = two_windows("windows-wallpaper");
     let image = dir.join("bg.png");
-    let red = winc_render::Image {
+    let red = Snapshot {
         pixels: vec![0xffff_0000; 64 * 48],
         width: 64,
         height: 48,

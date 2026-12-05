@@ -2,6 +2,7 @@
 
 workspace-open-folder-first = Open a folder first
 workspace-no-open-file = No file is open
+workspace-file-outside-folders = The current file isn’t in the open folders
 workspace-list-separator = { ", " }
 workspace-quoted-name = “{ $name }”
 
@@ -20,6 +21,7 @@ workspace-tree-cannot-copy = This item can’t be copied
 workspace-tree-tool-new-file = New file
 workspace-tree-tool-new-folder = New folder
 workspace-tree-tool-refresh = Refresh
+workspace-reloaded-from-disk = Reloaded from disk
 workspace-tree-tool-collapse-all = Collapse all folders
 workspace-tree-tool-locate = Reveal active file
 workspace-sidebar-files = Files
@@ -49,6 +51,19 @@ workspace-tree-copy-failed = Couldn’t copy “{ $name }”: { $error }
 workspace-tree-copying-file = Copying “{ $name }”… { $done } of { $total }
 workspace-tree-copying-folder = Copying “{ $name }”… { $done } copied
 workspace-tree-copy-canceled = Copy canceled
+workspace-download-done-one = Downloaded “{ $name }”
+workspace-download-done-many = Downloaded { $count } items
+workspace-download-failed = Couldn’t download “{ $name }”: { $error }
+workspace-download-skipped = { $downloaded }, skipping { $count ->
+        [one] { $count } item
+       *[other] { $count } items
+    } that can’t be downloaded: { $paths }
+workspace-download-failed-skipped = { $failed }. Skipped before the error: { $paths }
+workspace-download-skipped-item = { $name } ({ $reason })
+workspace-download-skipped-more = { $paths } and { $rest } more
+workspace-download-file = Downloading “{ $name }”… { $done } of { $total }
+workspace-download-folder = Downloading “{ $name }”… { $done } downloaded
+workspace-download-canceled = Download canceled
 workspace-tree-move-confirm-one = Move “{ $name }” to “{ $folder }”?
 workspace-tree-move-confirm-many = { $count ->
         [one] Move { $count } item to “{ $folder }”?
@@ -69,6 +84,7 @@ workspace-open-folder-where = Where do you want to open “{ $name }”?
 workspace-open-folder-where-detail = Opening it in this window closes “{ $current }” and its tabs and terminals.
 workspace-open-folder-this-window = This Window
 workspace-open-folder-new-window = New Window
+workspace-open-folder-attach = Add to This Project
 
 ## Start page
 
@@ -77,11 +93,18 @@ workspace-start-new-file = New File
 workspace-start-open = Open File or Folder
 workspace-start-open-file = Open File
 workspace-start-open-folder = Open Folder
+workspace-start-clone = Clone Repository
 workspace-start-version = Version { $version }
 workspace-start-module-remote = SSH Remote
 workspace-start-theme = Theme
 workspace-start-setup-intro = Your personal workspace starts here.
 workspace-start-setup-done = Done
+workspace-start-setup-next = Continue
+workspace-start-setup-back = Back
+workspace-start-keymap-title = Shortcuts
+workspace-start-keymap-intro = Choose a keymap, or import your shortcuts from another editor
+workspace-start-keymap-import = Import from an editor on this computer
+workspace-start-keymap-default = Default
 workspace-start-section-start = Start
 workspace-start-section-recent = Recent
 
@@ -93,8 +116,17 @@ workspace-search-include = Include
 workspace-search-include-example = e.g. src, *.rs
 workspace-search-exclude = Exclude
 workspace-search-include-ignored = Search Ignored Files (excluded by .gitignore and similar rules)
+workspace-search-open-only = Search Only in Open Files (including untitled documents)
 workspace-search-exclude-example = e.g. *.min.js, docs
 workspace-search-searching = Searching…
+workspace-search-scope-project = In Project
+workspace-search-scope-directory = Directory
+workspace-search-dock-button = Show at Bottom
+workspace-search-dock-tab = Search
+workspace-search-empty = Type to find in files
+workspace-search-no-folder = Open a folder to search all of its files
+workspace-search-hint-select = Select
+workspace-search-hint-open = Open
 workspace-search-summary = { $total ->
         [one] { $total }{ $more } result
        *[other] { $total }{ $more } results
@@ -112,9 +144,14 @@ workspace-search-summary-searching = { $total ->
 workspace-search-no-results = No results found
 workspace-search-no-results-hint = Try different keywords, or adjust the match options and filters
 workspace-search-no-results-hint-ignored = Try other keywords or match options. Ignored files aren’t searched; turn them on next to Exclude.
+workspace-search-no-results-hint-open = Try other keywords or match options. Only open files are searched; turn this off next to Include.
+workspace-search-no-results-hint-no-folder = Try other keywords or match options. Without a folder, only open files are searched.
+workspace-search-remote-failed = The search on the remote host didn’t finish
+workspace-search-remote-failed-hint = The results are incomplete; search again
 workspace-search-not-utf8 = Not UTF-8 encoded; can’t replace
 workspace-search-tool-refresh = Search again
 workspace-search-tool-clear = Clear search results
+workspace-search-tool-open-dialog = Open in a dialog
 workspace-search-tool-expand-all = Expand all
 workspace-search-tool-collapse-all = Collapse all
 workspace-search-hide-filters = Hide filters
@@ -132,6 +169,7 @@ workspace-search-line-copied = Line copied
 workspace-replace-all-busy = The previous Replace All hasn’t finished; try again later
 workspace-replace-all-searching = The search hasn’t finished; try Replace All again later
 workspace-replace-all-too-many = More than { $max } results; narrow the search before replacing all
+workspace-replace-all-remote-failed = The search on the remote host didn’t finish, so the results are incomplete; can’t replace all
 workspace-replace-all-nothing = No results to replace
 workspace-replace-all-confirm-delete = Delete { $total ->
         [one] { $total } match
@@ -206,15 +244,28 @@ workspace-picker-remote-connected = Connected
 workspace-picker-remote-connect = Connect to { $host }
 workspace-picker-remote-open-here = Open This Folder
 workspace-picker-remote-hint-open = { common-key-enter } Open
+workspace-picker-remote-add-here = Add This Folder
+workspace-picker-remote-hint-add = { common-key-enter } Add
 workspace-picker-remote-hint-enter = { $platform ->
     [macos] ⇥ Enter Folder · ⌘↩ Open
    *[other] Tab Enter Folder · Ctrl+Enter Open
+}
+workspace-picker-remote-hint-enter-add = { $platform ->
+    [macos] ⇥ Enter Folder · ⌘↩ Add
+   *[other] Tab Enter Folder · Ctrl+Enter Add
+}
+workspace-picker-remote-select-here = Select This Folder
+workspace-picker-remote-hint-select = { common-key-enter } Select
+workspace-picker-remote-hint-enter-select = { $platform ->
+    [macos] ⇥ Enter Folder · ⌘↩ Select
+   *[other] Tab Enter Folder · Ctrl+Enter Select
 }
 workspace-picker-remote-hint-edit = { $platform ->
     [macos] ↩ Connect · ⇥ Edit
    *[other] Enter Connect · Tab Edit
 }
 workspace-picker-remote-config = Edit SSH Config File…
+workspace-picker-remote-local = Open Local Folder…
 workspace-remote-config-failed = Couldn’t create the SSH config file: { $error }
 workspace-picker-remote-loading = Loading…
 workspace-picker-remote-failed = Couldn’t read: { $error }
@@ -249,6 +300,7 @@ workspace-remote-installing = Installing the server program on { $host }…
 workspace-remote-starting = Starting the server program on { $host }…
 workspace-remote-canceled = Connection canceled
 workspace-remote-failed = Couldn’t connect to { $host }: { $error }
+workspace-remote-not-project = “{ $name }” isn’t a folder or project file
 workspace-remote-no-server = the installation is missing the remote server program; reinstall Winc
 workspace-remote-unsupported-system = the host’s system ({ $system }) is not supported
 workspace-remote-disabled = Couldn’t open: the SSH Remote module is turned off
@@ -264,7 +316,7 @@ workspace-release-notes-missing = There are no release notes for { $version } ye
 workspace-release-notes-updated = Winc was updated to { $version }
 workspace-rename-branch-title = Rename Branch
 workspace-rename-branch-placeholder = Branch name
-workspace-rename-branch-hint = Currently { $name } · { common-key-enter } Rename
+workspace-rename-branch-hint = { common-key-enter } Rename
 workspace-tag-title = New Tag
 workspace-tag-placeholder = Tag name
 workspace-tag-hint = From { $commit } · { common-key-enter } Create
@@ -274,6 +326,10 @@ workspace-tag-hint = From { $commit } · { common-key-enter } Create
 workspace-picker-languages = { $count ->
         [one] { $count } language
        *[other] { $count } languages
+    }
+workspace-picker-notices = { $count ->
+        [one] { $count } notice
+       *[other] { $count } notices
     }
 workspace-picker-commands = { $count ->
         [one] { $count } command
@@ -292,27 +348,44 @@ workspace-picker-files = { $count ->
        *[other] { $count } files
     }
 workspace-picker-placeholder = Search files by name…
+workspace-picker-recent-files = { $count ->
+        [one] { $count } recent file
+       *[other] { $count } recent files
+    }
+workspace-picker-recent-files-placeholder = Filter recent files…
 workspace-picker-no-folder = Open a folder first, or type > to search commands
 workspace-picker-indexing = Indexing files…
+workspace-restoring-tabs = Restoring tabs…
 workspace-picker-goto-line-column = Go to line { $line }, column { $column }
 workspace-picker-goto-line = Go to line { $line }
+workspace-picker-goto-last-line = Go to line { $line } from the end
+workspace-picker-goto-range = Select from { $start } to { $end }
+workspace-picker-goto-hint = Type a line number, optionally with a column or range
+workspace-picker-place-line = line { $line }
+workspace-picker-place-line-column = line { $line }, column { $column }
 workspace-picker-folder-empty = No files in this folder
-workspace-picker-no-matching-files = No matching files. Ignored files aren’t searched.
+workspace-picker-unlisted = The remote host couldn’t list its files; reopen this panel to retry
+workspace-picker-no-matching-files = No matching files. Ignored files are listed only after you open them in this window.
+workspace-picker-no-recent-files = No recently opened files
+workspace-picker-no-matching-recent-files = No matching recent files
 workspace-picker-recently-opened = Recently opened
 workspace-picker-no-matching-commands = No matching commands
 workspace-picker-no-matching-languages = No matching languages
+workspace-picker-no-notices = No notices yet
+workspace-picker-no-matching-notices = No matching notices
 workspace-picker-recently-used = Recently used
 workspace-picker-symbols-too-large = File too large to list symbols
 workspace-picker-no-symbols = No symbols found in this file
 workspace-picker-no-matching-symbols = No matching symbols
-workspace-picker-folders-placeholder = Search folders by name or path…
+workspace-picker-folders-placeholder = Search by name or path…
 workspace-picker-languages-placeholder = Select a language…
+workspace-picker-notices-placeholder = Filter notices…
 workspace-picker-folders-new-window = { $platform ->
     [macos] ⌥↩
    *[other] Alt+Enter
 } Open in New Window
-workspace-picker-no-recent-folders = No recently opened folders
-workspace-picker-no-matching-folders = No matching folders
+workspace-picker-no-recent-folders = No recently opened folders or files
+workspace-picker-no-matching-folders = No matching folders or files
 workspace-conflict-modified = “{ $name }” was changed by another app
 
 ## Tooltips
@@ -329,6 +402,7 @@ workspace-tip-commit-menu = More commit options
 workspace-tip-git-log = Git log
 workspace-tip-git-refresh = Refresh
 workspace-tip-more-actions = More actions
+workspace-tip-missed-notices = Missed notices
 workspace-tip-show-as-tree = Show as Tree
 workspace-tip-show-as-list = Show as List
 workspace-tip-previous-conflict = Previous conflict
@@ -362,8 +436,16 @@ workspace-status-spaces = Spaces: { $size }
 workspace-status-update = Update
 workspace-status-update-restart = Restart
 workspace-status-update-retry = Retry
+workspace-status-update-pacman = Run sudo pacman -Syu to update Winc
+workspace-status-update-scoop = Run scoop update winc to update Winc
 workspace-status-not-shown = Not shown: { $features }
 workspace-status-position-selected = { $position } ({ $count } selected)
+workspace-status-words =
+    { $count ->
+        [one] { $count } word
+       *[other] { $count } words
+    }
+workspace-status-words-selected = { $selected } / { $count } words
 workspace-status-selections = { $count ->
         [one] { $count } selection
        *[other] { $count } selections
@@ -419,6 +501,38 @@ workspace-compare-identical = “{ $left }” and “{ $right }” are identical
 
 workspace-open-default-app-failed = Couldn’t open with the default app: { $error }
 workspace-reveal-failed = { $action } failed: { $error }
+workspace-add-folder-none = Open a folder first
+workspace-add-folder-overlaps = That folder is already in the project, or contains one of its folders
+workspace-exclude-invalid = Some excluded file patterns aren’t valid: { $patterns }
+workspace-add-folder-failed = Couldn’t add “{ $name }”: { $error }
+workspace-add-folder-skipped = These folders are no longer available and were not restored: { $names }
+workspace-project-saved = Saved project “{ $name }”
+workspace-project-files = Project Files
+workspace-project-unsaved = Unsaved
+workspace-recent-project-tag = Project
+workspace-recent-project = { $name } (Project)
+workspace-project-file-opened = “{ $name }” is a project file
+workspace-notice-open-project = Open Project
+workspace-notice-trust-repository = Trust Repository…
+workspace-title-unsaved = { $name } (Unsaved)
+workspace-project-read-failed = Couldn’t open project “{ $name }”: { $error }
+workspace-project-invalid = “{ $name }” isn’t a valid project file
+workspace-project-write-failed = Couldn’t update project file “{ $name }”: { $error }
+workspace-group-rename-title = Rename Project
+workspace-group-rename-label = Name
+workspace-group-rename-placeholder = Leave empty to use the first folder’s name
+workspace-group-rename-button = Rename
+workspace-group-count = { $name } +{ $count }
+workspace-drop-folder-ask = Add “{ $name }” as a folder, or open it?
+workspace-drop-folder-ask-copy = Add “{ $name }” as a folder, or copy it into “{ $folder }”?
+workspace-drop-folder-ask-detail = An added folder joins the project beside the current one; opening replaces the current project.
+workspace-drop-folder-add = Add
+workspace-drop-folder-open = Open
+workspace-drop-folder-copy = Copy
+workspace-drop-folder-copy-detail = An added folder joins the project beside the current one, and nothing on disk changes.
+workspace-remote-local-only = Files on a remote host can’t be opened with programs on this computer
+workspace-remote-reveal-unmapped = To show remote files here, add the local folder they are mounted at to remote.localFolders in the config file
+workspace-remote-terminal = Folders on a remote host open only in the built-in terminal; enable Terminal in Settings first
 workspace-terminal-app-fallback = Terminal
 workspace-open-app-failed = Couldn’t open “{ $app }”: { $error }
 workspace-deleted-on-disk-key = “{ $name }” was deleted from disk and wasn’t auto-saved; press { $key } to recreate it
@@ -427,13 +541,21 @@ workspace-deleted-on-disk = “{ $name }” was deleted from disk and wasn’t a
 workspace-save-as-dirty-elsewhere = Couldn’t save as “{ $name }”: that file has unsaved changes in another tab
 workspace-save-conflict = Couldn’t save “{ $name }”: the file was changed by another app; choose which version to keep first
 workspace-save-failed = Couldn’t save “{ $name }”: { $error }
+workspace-save-admin = Retry as Administrator…
+workspace-save-admin-cancelled = Saving as administrator was canceled
+workspace-save-admin-failed = Writing as administrator failed
+workspace-save-admin-unavailable = Can’t ask for administrator rights: no authorization agent (pkexec) is available
+workspace-save-admin-prompt = Winc wants to save “{ $name }” as administrator.
 workspace-saved = Saved { $name }
 workspace-drop-to-open = Drag a file or folder into the window to open it
-workspace-picker-unavailable = No file chooser is available. Install xdg-desktop-portal, or drag files and folders into the window to open them
+workspace-picker-unavailable = No file chooser is available. Install xdg-desktop-portal, or drag files into the window to open them
 workspace-picker-failed = Couldn’t open the file chooser: { $error }
 workspace-open-folder-failed = Couldn’t open folder “{ $name }”: { $error }
+workspace-open-folder-unreadable = Couldn’t read the contents of “{ $name }”
 workspace-recent-missing = Couldn’t find “{ $path }”; removed it from the recent list
+workspace-folder-missing = Couldn’t find “{ $path }”
 workspace-jump-list-recent = Recent Folders
+workspace-jump-list-recent-files = Recent Files
 workspace-reloaded = Reloaded { $names }
 workspace-disk-conflicts = { $names } changed on disk and conflict with unsaved changes; switch to each tab to choose which version to keep
 
@@ -459,6 +581,16 @@ workspace-reopen-tab-none = No closed tabs to reopen
 workspace-notice-show-output = Show Output
 workspace-notice-install = How to Install
 workspace-notice-open-settings = Open Settings
+workspace-notices-copied = Copied the notice text
+workspace-notices-just-now = Just now
+workspace-notices-minutes-ago = { $count ->
+        [one] { $count } minute ago
+       *[other] { $count } minutes ago
+    }
+workspace-notices-hours-ago = { $count ->
+        [one] { $count } hour ago
+       *[other] { $count } hours ago
+    }
 workspace-format-output-title = Formatter Output
 workspace-font-missing-key = Couldn’t use the configured fonts { $fonts }; using the default font instead (press { $key } to open Settings)
 workspace-font-missing = Couldn’t use the configured fonts { $fonts }; using the default font instead

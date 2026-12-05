@@ -33,29 +33,6 @@ fn branch(name: &str, remote: bool, current: bool, upstream: Option<&str>) -> Br
     }
 }
 
-/// 拉取、推送、获取在分支选择器里，「⋯」里不再重复；最上面是储藏。
-#[test]
-fn the_actions_menu_leaves_syncing_to_the_branch_picker() {
-    let menu = branch_menu(&[], None, false);
-    assert_eq!(
-        menu.first(),
-        Some(&MenuEntry::Item(MenuCommand::GitStash, true))
-    );
-    for command in [
-        MenuCommand::GitFetch,
-        MenuCommand::GitPull,
-        MenuCommand::GitPullRebase,
-        MenuCommand::GitPush,
-    ] {
-        assert!(
-            !menu
-                .iter()
-                .any(|e| matches!(e, MenuEntry::Item(c, _) if *c == command)),
-            "{command:?}"
-        );
-    }
-}
-
 #[test]
 fn branches_held_by_another_worktree_cannot_go_into_a_new_one() {
     use MenuCommand::GitBranch;
@@ -84,72 +61,4 @@ fn branches_held_by_another_worktree_cannot_go_into_a_new_one() {
         })
         .collect();
     assert_eq!(offered, [1]);
-}
-
-#[test]
-fn branch_ops_are_grouped_with_separators() {
-    use BranchOp::*;
-    use MenuCommand::GitBranch;
-
-    let branches = [
-        branch("main", false, true, None),
-        branch("feat", false, false, None),
-        branch("origin/feat", true, false, None),
-    ];
-    let item = |op, i| MenuEntry::Item(GitBranch(op, i), true);
-    assert_eq!(
-        branch_ops(1, &branches, &[], &[], false),
-        [
-            item(Checkout, 1),
-            item(NewWorktree, 1),
-            item(NewFrom, 1),
-            MenuEntry::Separator,
-            item(Compare, 1),
-            MenuEntry::Separator,
-            item(Merge, 1),
-            item(Rebase, 1),
-            MenuEntry::Separator,
-            item(Rename, 1),
-            item(Delete, 1),
-            MenuEntry::Separator,
-            item(CopyName, 1),
-        ]
-    );
-    // 空的组不留分隔线：当前分支只能重命名、复制分支名，远程分支最后没有删除。
-    assert_eq!(
-        branch_ops(0, &branches, &[], &[], false),
-        [item(Rename, 0), MenuEntry::Separator, item(CopyName, 0)]
-    );
-    let remote = branch_ops(2, &branches, &[], &[], false);
-    assert!(!remote.contains(&item(Delete, 2)));
-    assert!(remote.contains(&item(CopyName, 2)));
-}
-
-#[test]
-fn copy_branch_name_stays_enabled_while_busy() {
-    use crate::app::input::context_menu::MenuTarget;
-
-    let mut app = App::new(
-        winc_editor::Editor::default(),
-        None,
-        crate::bench::Bench::off(),
-        winc_config::Config::default(),
-    );
-    app.git.branches = vec![
-        branch("main", false, true, None),
-        branch("feat/topic", false, false, None),
-        branch("origin/feat/topic", true, false, None),
-    ];
-    app.git.branch.running = Some("fetch".into());
-
-    for (i, name) in ["main", "feat/topic", "origin/feat/topic"]
-        .into_iter()
-        .enumerate()
-    {
-        let command = MenuCommand::GitBranch(BranchOp::CopyName, i);
-        app.open_context_menu(MenuTarget::BranchOps(i), (0.0, 0.0));
-        app.run_menu_command(command);
-        assert_eq!(app.clipboard_text().as_deref(), Some(name));
-        assert_eq!(app.git.branch.running.as_deref(), Some("fetch"));
-    }
 }

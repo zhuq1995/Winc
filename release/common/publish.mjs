@@ -1,4 +1,4 @@
-// Assemble all four verified targets, write SHA256SUMS, then upload once into one draft release.
+// Assemble all verified targets, write SHA256SUMS, then upload once into one draft release.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, readdirSync, writeFileSync } from "node:fs";
@@ -67,17 +67,22 @@ function existingDraft(releases, tag) {
 
 function releaseNotes(version) {
   const stem = `Winc-${version}`;
-  const arch = releaseAssets("linux-x64", version).find((asset) => asset.directory === "arch");
+  const archX64 = releaseAssets("linux-x64", version).find((asset) => asset.directory === "arch");
+  const archArm64 = releaseAssets("linux-arm64", version).find((asset) => asset.directory === "arch");
   return `### ⏬ Download
 
 | Platform | Download |
 | --- | --- |
 | macOS · Apple silicon | \`${stem}-macos-arm64.dmg\` |
 | macOS · Intel | \`${stem}-macos-x64.dmg\` |
-| Linux · x86_64 | \`${stem}-linux-x64.AppImage\` or \`.deb\` |
-${arch ? `| Arch Linux · x86_64 | \`${arch.name}\` |\n` : ""}| Windows · x86_64 | \`${stem}-windows-x64-setup.exe\` |
+| Linux · x86_64 | \`${stem}-linux-x64.AppImage\`, \`.deb\` or \`.rpm\` |
+| Linux · ARM64 | \`${stem}-linux-arm64.AppImage\`, \`.deb\` or \`.rpm\` |
+${archX64 ? `| Arch Linux · x86_64 | \`${archX64.name}\` |\n` : ""}${archArm64 ? `| Arch Linux ARM · ARM64 | \`${archArm64.name}\` |\n` : ""}| Windows · x86_64 | \`${stem}-windows-x64-setup.exe\` |
 | Windows · x86_64 · MSI | \`${stem}-windows-x64.msi\` |
 | Windows · x86_64 · Portable | \`${stem}-windows-x64-portable.zip\` |
+| Windows · ARM64 | \`${stem}-windows-arm64-setup.exe\` |
+| Windows · ARM64 · MSI | \`${stem}-windows-arm64.msi\` |
+| Windows · ARM64 · Portable | \`${stem}-windows-arm64-portable.zip\` |
 
 Checksums are in \`SHA256SUMS\`. The signed \`appcast-*.xml\` files are the in-app update feeds deployed to winc.si.
 `;

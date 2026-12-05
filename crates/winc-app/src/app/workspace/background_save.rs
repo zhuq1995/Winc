@@ -15,6 +15,9 @@ use super::*;
 /// 后台保存完成的结果：文档、成功时是否不提示、保存结果。
 type Done = (DocumentId, bool, Saved);
 
+/// 等待后台保存期间检查远端连接是否还有响应的间隔（毫秒）。
+const STALL_CHECK: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// 在后台保存的文档。
 pub(crate) struct BackgroundSaves {
     /// 正在后台保存的文档：同一个文档同一时刻只保存一次。
@@ -66,53 +69,76 @@ impl App {
     }
 
     /// 等文档 `id` 在后台的那次保存完成（没有正在保存时立即返回）；等待期间完成的其他文档一并收取。
-    pub(in crate::app) fn wait_for_save(&mut self, id: DocumentId) -> bool {
-        let mut saved = true;
-        while self.saving(id) {
-            let Ok(done) = self.disk.saves.results.1.recv() else {
-                return false;
-            };
-            let target = done.0 == id;
-            if !self.saved_in_background(done) && target {
-                saved = false;
-            }
-        }
-        saved
+    ///
+    /// 远端的连接没有响应时不再等，见 [`App::wait_while_saving`]。
+    pub(in crate::app) fn wait_for_save(&mut self, id: DocumentId) {
+        self.wait_while_saving(|app| app.saving(id));
     }
 
     /// 等待所有后台保存完成：关闭、退出之前未保存的状态必须准确。
+    ///
+    /// 远端的连接没有响应时不再等，见 [`App::wait_while_saving`]。
     pub(in crate::app) fn wait_for_saves(&mut self) {
-        while !self.disk.saves.running.is_empty() {
-            let Ok(done) = self.disk.saves.results.1.recv() else {
-                return;
-            };
-            self.saved_in_background(done);
+        self.wait_while_saving(|app| !app.disk.saves.running.is_empty());
+    }
+
+    /// `pending` 为真期间等待后台保存完成并逐个收取。
+    ///
+    /// 只剩远端的保存、而那些主机的连接都已中断或没有响应时不再等：网络停滞时保存不会返回，
+    /// 界面和退出不能一直等下去。没有写完的文档仍是未保存的，退出时仍然写入备份。
+    fn wait_while_saving(&mut self, pending: impl Fn(&App) -> bool) {
+        while pending(self) {
+            match self.disk.saves.results.1.recv_timeout(STALL_CHECK) {
+                Ok(done) => self.saved_in_background(done),
+                Err(mpsc::RecvTimeoutError::Timeout) if self.saves_stalled() => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 
-    fn saved_in_background(&mut self, (id, quiet, saved): Done) -> bool {
+    /// 是否正在后台保存的文档都在连接已中断或没有响应的远端主机上。
+    fn saves_stalled(&self) -> bool {
+        use winc_backend::remote;
+        self.disk.saves.running.iter().all(|id| {
+            let path = self
+                .editor
+                .document(*id)
+                .and_then(|doc| doc.path.as_deref());
+            let target = path.and_then(winc_backend::locate).map(|at| at.target);
+            target.is_some_and(|t| !remote::is_connected(&t) || remote::is_stalled(&t))
+        })
+    }
+
+    fn saved_in_background(&mut self, (id, quiet, saved): Done) {
         self.disk.saves.running.remove(&id);
         let Some(doc) = self.editor.document_mut(id) else {
-            return false;
+            return;
         };
         let name = doc.name().into_owned();
         let path = doc.path.clone();
-        let result = doc.finish_save(saved);
-        let success = result.is_ok();
-        match result {
+        match doc.finish_save(saved) {
             Ok(()) => {
                 if !quiet {
                     self.flash(winc_i18n::t!("workspace-saved", name = name));
                 }
                 self.blame_saved(id);
+                self.latex_saved(id);
+                self.lsp_saved(id);
                 self.run_file_saved(id);
+                self.exclude_file_saved(id);
+                if let Some(path) = &path
+                    && self
+                        .editor
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|ws| ws.sort_order() == winc_config::TreeSortOrder::Modified)
+                {
+                    self.rescan_tree_paths(std::slice::from_ref(path));
+                }
                 self.request_redraw();
             }
-            Err(e) => self.notify(winc_i18n::t!(
-                "workspace-save-failed",
-                name = name,
-                error = e.to_string()
-            )),
+            Err(e) => self.save_failed(id, &name, &e),
         }
         // 后台保存期间没有同步磁盘：现在补一次，期间其他程序确实修改过就报冲突。
         if let Some(path) = path {
@@ -123,6 +149,77 @@ impl App {
         {
             self.write_document_with(id, None, quiet, true);
         }
-        success
+    }
+
+    /// 保存文档 `id`（名为 `name`）失败，原因为 `error`：提示原因；本机的文件被系统拒绝写入时，
+    /// 提示条上带「以管理员身份重试…」（[`App::save_as_admin`]）。大文件不带。
+    pub(in crate::app) fn save_failed(
+        &mut self,
+        id: DocumentId,
+        name: &str,
+        error: &std::io::Error,
+    ) {
+        let message = winc_i18n::t!(
+            "workspace-save-failed",
+            name = name,
+            error = error.to_string()
+        );
+        let doc = self.editor.document(id).filter(|doc| !doc.is_large());
+        let path = doc.and_then(|doc| doc.path.as_deref());
+        if path.is_some_and(|path| crate::elevated::can_retry(path, error)) {
+            self.notify_with(NoticeKind::Error, message, NoticeAction::SaveAsAdmin(id));
+        } else {
+            self.notify(NoticeKind::Error, message);
+        }
+    }
+
+    /// 以管理员身份保存文档 `id`：内容按文档的编码写进只有当前用户能访问的临时文件，再经系统的
+    /// 授权对话框由 winc 自身的写入进程写进原文件（见 `crate::elevated`）。授权和写入在单独的
+    /// 线程上等待，结果和普通的后台保存一样经 [`App::poll_saves`] 收取。
+    ///
+    /// 与普通保存一样，文件已被其他程序修改时不写，切到该标签由冲突卡片决定。
+    pub(in crate::app) fn save_as_admin(&mut self, id: DocumentId) {
+        if self.saving(id) {
+            return;
+        }
+        let Some(doc) = self.editor.document_mut(id) else {
+            return;
+        };
+        let name = doc.name().into_owned();
+        if doc.check_overwrite() {
+            if let Some(index) = self.editor.index_of(id) {
+                self.activate_tab(index);
+            }
+            self.notify(
+                NoticeKind::Error,
+                winc_i18n::t!("workspace-save-conflict", name = name),
+            );
+            return;
+        }
+        let Some(doc) = self.editor.document_mut(id) else {
+            return;
+        };
+        let started = crate::elevated::private_dir().and_then(|dir| {
+            let copy = dir.join("content");
+            match doc.begin_handed_save(&copy) {
+                Ok(handed) => Ok((dir, copy, handed)),
+                Err(e) => {
+                    let _ = winc_backend::fs::remove_all(&dir);
+                    Err(e)
+                }
+            }
+        });
+        let (dir, copy, handed) = match started {
+            Ok(started) => started,
+            Err(e) => return self.save_failed(id, &name, &e),
+        };
+        self.disk.saves.running.insert(id);
+        let sender = self.disk.saves.results.0.clone();
+        let owner = crate::elevated::Owner::of(self.window.handle.as_deref());
+        self.spawn_blocking_then(UserEvent::Saved, move || {
+            let result = crate::elevated::write(&copy, handed.target(), owner);
+            let _ = winc_backend::fs::remove_all(&dir);
+            let _ = sender.send((id, false, handed.finish(result)));
+        });
     }
 }

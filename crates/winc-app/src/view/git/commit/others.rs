@@ -5,9 +5,9 @@ use crate::app::{OtherGroup, OtherRow};
 
 /// 绘制多仓库时当前仓库改动列表以外的各行，记下可点击的位置。
 ///
-/// 各行按仓库列表的顺序排，随列表一起滚动。当前仓库标题行之后的各行让出当前仓库改动列表的高度
-/// `block`（逻辑像素）。仓库标题在最外一层，组、文件缩进一层，与当前仓库改动列表的组、平铺
-/// 的文件同列。
+/// 各行按 `App::commit_other_rows` 的顺序排，随列表一起滚动。当前仓库标题行之后的各行让出
+/// 当前仓库改动列表的高度 `block`（逻辑像素）。仓库标题在最外一层，组、平铺的文件缩进一层，
+/// 树形模式中的目录和文件再按层级缩进，与当前仓库的排法相同。
 pub(super) fn draw_other_rows(
     app: &App,
     frame: &mut Frame<'_>,
@@ -29,6 +29,17 @@ pub(super) fn draw_other_rows(
         let mut row_hits = Vec::new();
         frame.within(clip, |frame| {
             let hits = &mut row_hits;
+            if let OtherRow::Dir(.., depth) | OtherRow::TreeFile(.., depth) = row {
+                for level in 1..=*depth {
+                    let x = (band.x + ARROW + (level + 1) as f32 * INDENT).round();
+                    frame.rect_clipped(
+                        Rect::new(x, band.y, 1.0, COMMIT_ROW),
+                        0.0,
+                        app.palette.indent_guide,
+                        list,
+                    );
+                }
+            }
             match *row {
                 OtherRow::Current => draw_current_row(app, frame, (list, band), hits),
                 OtherRow::Repository(repo) => {
@@ -37,15 +48,64 @@ pub(super) fn draw_other_rows(
                 OtherRow::Quiet(repo) => {
                     draw_repository_row(app, frame, (list, band), repo, true, hits)
                 }
+                OtherRow::QuietGroup => draw_quiet_group(app, frame, (list, band), hits),
                 OtherRow::Group(repo, group) => {
                     draw_other_group(app, frame, (list, band), (repo, group), hits);
                 }
                 OtherRow::Staged(repo, entry) => {
-                    draw_other_file(app, frame, (list, band), (repo, entry, Some(true)), hits);
+                    draw_other_file(app, frame, (list, band), (repo, entry, Some(true), 0), hits);
                 }
                 OtherRow::File(repo, entry) => {
                     let side = app.git.commit.staging().then_some(false);
-                    draw_other_file(app, frame, (list, band), (repo, entry, side), hits);
+                    draw_other_file(app, frame, (list, band), (repo, entry, side, 0), hits);
+                }
+                OtherRow::Dir(repo, group, ref dir, ref label, depth) => {
+                    let target = CommitTarget::OtherDir(i);
+                    let staged = (app.git.commit.staging()).then_some(group == OtherGroup::Staged);
+                    let actions = other_dir_actions(i, staged);
+                    let hovered = app.pointer.hover == Hover::Commit(target)
+                        || matches!(app.pointer.hover, Hover::Commit(t) if actions.holds(t));
+                    if hovered {
+                        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
+                        frame.rect_clipped(shade, RADIUS_ROW, app.palette.hover, list);
+                    }
+                    let cy = band.y + COMMIT_ROW / 2.0;
+                    let arrow = band.x + ARROW + (depth + 1) as f32 * INDENT;
+                    let open = !app.other_dir_folded(repo, group, dir);
+                    icons::chevron_turned(
+                        frame,
+                        (arrow, cy),
+                        6.0,
+                        f32::from(u8::from(open)) * std::f32::consts::FRAC_PI_2,
+                        app.palette.text_dim,
+                        list,
+                    );
+                    let icon_x = arrow + check_gap(app) + ICON;
+                    icons::folder(
+                        frame,
+                        (icon_x, (cy - 6.0).round()),
+                        open,
+                        app.palette.folder,
+                        list,
+                    );
+                    let text_x = icon_x + icons::FOLDER_WIDTH + LABEL_GAP;
+                    let strip = hovered.then(|| actions_home(band, actions.len(), 0.0));
+                    let end = strip.map_or(band.right() - 6.0, |s| s.first.x - 4.0);
+                    let room = (end - text_x).max(0.0);
+                    let parts = dir_parts(app, frame, label, Some(room));
+                    draw_dir_parts(app, frame, (text_x, band), &parts, |_| 1.0, list);
+                    if let Some(strip) = strip {
+                        draw_row_actions(app, frame, (strip, actions), list, hits);
+                    }
+                    hits.push((band.intersect(list), target));
+                }
+                OtherRow::TreeFile(repo, entry, group, depth) => {
+                    let side = app
+                        .git
+                        .commit
+                        .staging()
+                        .then_some(group == OtherGroup::Staged);
+                    draw_other_file(app, frame, (list, band), (repo, entry, side, depth), hits);
                 }
             }
         });
@@ -152,150 +212,111 @@ impl OtherLayout {
     pub(super) fn block(&self) -> f32 {
         self.block
     }
-
-    /// 最后一行之下（含当前仓库排在最后时它的改动列表）的位置。
-    fn bottom(&self) -> f32 {
-        let last = self.rows.len().saturating_sub(1);
-        let mut y = self.top(last) + COMMIT_ROW;
-        if self.rows.get(last) == Some(&OtherRow::Current) {
-            y += self.block;
-        }
-        if let Some(f) = self.fold
-            && last == f.parent + f.count
-        {
-            y -= f.hidden;
-        }
-        y
-    }
 }
 
 /// 仓库标题行各部分的横坐标：折叠箭头的中心、勾选框的中心（勾选式下才有）、图标的左边、名字
 /// 的左边。与当前仓库改动列表最外一层（组标题）的箭头、勾选框同列。
-fn header_columns(app: &App, band: Rect) -> (f32, f32, f32, f32) {
+///
+/// `quiet` 时是「没有更改的仓库」一组里的一行：没有箭头和勾选框，图标缩进一层。
+fn header_columns(app: &App, band: Rect, quiet: bool) -> (f32, f32, f32, f32) {
     let arrow = band.x + ARROW;
     let check = arrow + check_gap(app);
-    let icon = check + ICON;
+    let icon = if quiet { arrow + ICON } else { check + ICON };
     (arrow, check, icon, icon + 6.0 + ICON)
 }
 
-/// 画当前仓库的标题行：折叠箭头、勾选框（勾选式下，勾上或取消它的全部文件）、✓、仓库名，
-/// 右端是更改数。当前仓库的分支写在上面的分支行里，这里不再写。点这一行收起或展开整个一节。
+/// 绘制当前仓库的标题行：折叠箭头、勾选框（勾选式下）、文件夹图标、仓库名、所在的分支和与上游
+/// 的差异，右端是更改数；与其他仓库的标题行排法相同，以强调色的图标和整节的底色（见
+/// [`draw_sections`]）区分。点击箭头收起或展开整节，点击分支展开分支选择面板。
 ///
-/// 没有更改时和其他没有更改的仓库一样：没有箭头和勾选框，名字用淡色，右端写「无更改」。
+/// 没有更改时排在「没有更改的仓库」一组里：没有箭头和勾选框，右端不写更改数。
 fn draw_current_row(
     app: &App,
     frame: &mut Frame<'_>,
     (list, band): (Rect, Rect),
     hits: &mut Vec<(Rect, CommitTarget)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let status = app.git.status.as_ref();
     let total = status.map_or(0, |s| s.entries.len());
     let quiet = total == 0;
     let target = CommitTarget::CurrentRepository;
     let hovered = matches!(
         app.pointer.hover,
-        Hover::Commit(CommitTarget::CurrentRepository | CommitTarget::CurrentCheck)
+        Hover::Commit(CommitTarget::CurrentFold | CommitTarget::CurrentCheck)
     );
     if !quiet {
         draw_header_band(app, frame, (list, band), hovered);
     }
     let cy = band.y + COMMIT_ROW / 2.0;
-    let (arrow, check, icon, name_x) = header_columns(app, band);
+    let (arrow, check, icon, name_x) = header_columns(app, band, quiet);
     if !quiet {
         let open = !app.current_section_folded();
         let turn = app.other_fold_turn(OtherRow::Current, open) * std::f32::consts::FRAC_PI_2;
         icons::chevron_turned(frame, (arrow, cy), 6.0, turn, p.text_dim, list);
+        hits.push((fold_area(band).intersect(list), CommitTarget::CurrentFold));
         if check_gap(app) > 0.0 {
             draw_other_checkbox(app, frame, (check, cy), app.current_check_state(), list);
             let hit = Rect::new(check - 8.0, band.y + 4.0, 16.0, 16.0);
             hits.push((hit.intersect(list), CommitTarget::CurrentCheck));
         }
     }
-    // 当前仓库用 ✓ 标出，与分支、工作树选择器里当前的那一项相同。
-    icons::check(frame, (icon + 6.0, cy), 10.0, p.accent, list);
-    let count = match quiet {
-        true => t!("git-commit-repository-clean").to_owned(),
-        false => total.to_string(),
+    let count = if quiet {
+        String::new()
+    } else {
+        total.to_string()
     };
-    let count_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &count) + 2.0 * END_CENTER;
+    let count_w = frame.measure(Font::ui(app.fonts.ui_small), &count) + 2.0 * END_CENTER;
     let clip = Rect::new(list.x, band.y, band.right() - count_w - list.x, COMMIT_ROW);
+    let clip = clip.intersect(list);
+    icons::folder_small(frame, (icon + 6.0, cy), p.accent, clip);
     // 仓库名用正文字号，比下面小号淡色的组名高一级。
     let name = app.git_current_repository_name();
-    let ink = if quiet { p.text_muted } else { p.text };
-    ui_text(frame, app, name_x, band, &name, ink, clip.intersect(list));
-    draw_count_pill(app, frame, band, &count, list);
+    let end = ui_text(frame, app, name_x, band, &name, p.text, clip);
+    let state = (app.git.root.as_deref()).map(|root| app.place_state(root));
+    let state = state.unwrap_or_default();
+    let branch = CommitTarget::CurrentBranch;
+    draw_branch_sync(app, frame, (band, clip), end, (&state, branch), hits);
+    if !quiet {
+        draw_count_pill(app, frame, band, &count, list);
+    }
     if !quiet {
         hits.push((band.intersect(list), target));
     }
 }
 
-/// 相邻两个仓库一节之间的空隙（逻辑像素）：每节上下各让出一半，行的位置不变。
-const SECTION_GAP: f32 = 4.0;
-
-/// 先于各行铺好多仓库时每个仓库一节的底：一张圆角的卡片，按序号依次取 [`SECTION_HUES`] 里
-/// 的项目徽章颜色，铺得很淡；相邻两节之间隔 [`SECTION_GAP`]。标题行下面的各行在仓库箭头正
-/// 下方有一条同色的竖线。行的悬停、选中底色画在它上面。
+/// 绘制多仓库时当前仓库一节的底色：一张圆角卡片，覆盖它的标题行和改动列表，先于各行绘制。
 ///
-/// 一节从仓库的标题行起，到下一个仓库的标题行之前为止；当前仓库那一节还包括它的改动列表，
-/// 高 `block`（逻辑像素）。只用来分开各个仓库，不表示状态。
+/// 当前仓库的改动列表高 `block`（逻辑像素）；它没有更改时卡片只有标题一行。
 pub(super) fn draw_sections(app: &App, frame: &mut Frame<'_>, list: Rect, block: f32) {
     let layout = OtherLayout::new(app, list, block);
-    if layout.rows.is_empty() {
+    let Some(at) = layout.rows.iter().position(|r| *r == OtherRow::Current) else {
+        return;
+    };
+    let clip = layout.clip(at);
+    let height = COMMIT_ROW + layout.block();
+    let card = Rect::new(
+        list.x + 8.0,
+        layout.top(at) + 1.0,
+        list.w - 16.0,
+        height - 2.0,
+    );
+    if card.bottom() < clip.y || card.y > clip.bottom() || clip.h <= 0.0 {
         return;
     }
-    let mut start: Option<(f32, usize)> = None;
-    let mut sections = Vec::new();
-    for (i, row) in layout.rows.iter().enumerate() {
-        let color = match row {
-            OtherRow::Current => Some(app.repository_color(None)),
-            OtherRow::Repository(r) | OtherRow::Quiet(r) => Some(app.repository_color(Some(*r))),
-            _ => None,
-        };
-        if let Some(color) = color {
-            let top = layout.top(i);
-            if let Some((y, c)) = start.take() {
-                sections.push((y, top, c));
-            }
-            start = Some((top, color));
-        }
-    }
-    if let Some((y, c)) = start {
-        sections.push((y, layout.bottom(), c));
-    }
-    let (x, w) = (list.x + 8.0, list.w - 16.0);
-    for (y0, y1, color) in sections {
-        if y1 < list.y || y0 > list.bottom() {
-            continue;
-        }
-        let card = Rect::new(x, y0 + SECTION_GAP / 2.0, w, y1 - y0 - SECTION_GAP);
-        frame.rect_clipped(card, section_fill(app, color), RADIUS_ROW, list);
-        // 标题行下面的组、文件：仓库箭头正下方一条仓库色的竖线，到卡片底边前收住。
-        let (from, to) = (y0 + COMMIT_ROW, card.bottom() - RADIUS_ROW);
-        if to > from {
-            let base = app.palette.badges[SECTION_HUES[color % SECTION_HUES.len()]].0;
-            let guide = Rect::new((x + ARROW).round(), from, 1.0, to - from);
-            frame.rect_clipped(guide, base.alpha(0.45), 0.0, list);
-        }
-    }
+    frame.rect_clipped(card, RADIUS_ROW, current_fill(app), clip);
 }
 
-/// 第 `color` 种仓库色的卡片底色。
-pub(super) fn section_fill(app: &App, color: usize) -> Color {
-    let base = app.palette.badges[SECTION_HUES[color % SECTION_HUES.len()]].0;
-    base.alpha(0.08)
+/// 当前仓库一节卡片的底色。
+pub(super) fn current_fill(app: &App) -> Color {
+    app.palette.accent.alpha(0.08)
 }
 
-/// 仓库一节可用的项目徽章颜色（徽章配色的下标）：青、紫、品红、靛蓝、绿、石板灰、蓝。不用红、
-/// 橙、黄：它们在 Git 视图里是删除、冲突、警告这类状态的颜色；蓝排在最后，和选中行的强调色
-/// 拉开。
-const SECTION_HUES: [usize; 7] = [4, 7, 8, 6, 3, 9, 5];
-
-/// 有更改的仓库的标题行悬停时铺悬停的底色（仓库色的底在 [`draw_sections`] 里铺好了）。
+/// 有更改的仓库的标题行悬停时铺悬停的底色。
 fn draw_header_band(app: &App, frame: &mut Frame<'_>, (list, band): (Rect, Rect), hovered: bool) {
     if hovered {
         let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, app.palette.hover, RADIUS_ROW, list);
+        frame.rect_clipped(shade, RADIUS_ROW, app.palette.hover, list);
     }
 }
 
@@ -308,14 +329,19 @@ fn shade_hovered(
 ) {
     if app.pointer.hover == Hover::Commit(target) {
         let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, app.palette.hover, RADIUS_ROW, list);
+        frame.rect_clipped(shade, RADIUS_ROW, app.palette.hover, list);
     }
+}
+
+/// 仓库标题行左端折叠箭头的点击区域：从行的左边到箭头右侧 8，与行同高。
+fn fold_area(band: Rect) -> Rect {
+    Rect::new(band.x, band.y, ARROW + 8.0, band.h)
 }
 
 /// 画另一个仓库的标题行：折叠箭头、勾选框（勾选式下）、文件夹图标、仓库名、所在的分支和与
 /// 上游的差异，右端是更改数。点这一行切换到该仓库，点箭头折叠或展开。
 ///
-/// `quiet` 时这个仓库没有更改：没有箭头和勾选框，名字用淡色，右端写「无更改」。
+/// `quiet` 时该仓库没有更改：没有箭头和勾选框，名字用淡色，右端不写更改数。
 fn draw_repository_row(
     app: &App,
     frame: &mut Frame<'_>,
@@ -324,7 +350,7 @@ fn draw_repository_row(
     quiet: bool,
     hits: &mut Vec<(Rect, CommitTarget)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let target = CommitTarget::OtherRepository(repo);
     let hovered = app.pointer.hover == Hover::Commit(target);
     if quiet {
@@ -336,21 +362,24 @@ fn draw_repository_row(
     let state = (app.git.repositories.get(repo)).map(|root| app.place_state(root));
     let state = state.unwrap_or_default();
     // 名字和分支截到右端的更改数之前，不与它重叠。
-    let count = match quiet {
-        true => t!("git-commit-repository-clean").to_owned(),
-        false => state.changes.to_string(),
+    let count = if quiet {
+        String::new()
+    } else {
+        state.changes.to_string()
     };
-    let count_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &count) + 2.0 * END_CENTER;
+    let count_w = frame.measure(Font::ui(app.fonts.ui_small), &count) + 2.0 * END_CENTER;
     let clip = Rect::new(list.x, band.y, band.right() - count_w - list.x, COMMIT_ROW);
     let clip = clip.intersect(list);
-    let (arrow, check, icon, name_x) = header_columns(app, band);
+    let (arrow, check, icon, name_x) = header_columns(app, band, quiet);
     if !quiet {
         let open = !app.other_folded(repo, None);
         let header = OtherRow::Repository(repo);
         let turn = app.other_fold_turn(header, open) * std::f32::consts::FRAC_PI_2;
         icons::chevron_turned(frame, (arrow, cy), 6.0, turn, p.text_dim, list);
-        let fold = Rect::new(arrow - 8.0, band.y + 4.0, 16.0, 16.0);
-        hits.push((fold.intersect(list), CommitTarget::OtherFold(repo)));
+        hits.push((
+            fold_area(band).intersect(list),
+            CommitTarget::OtherFold(repo),
+        ));
         // 勾选式下的勾选框和当前仓库各组标题的勾选框同列：勾上或取消这个仓库的全部文件。
         if check_gap(app) > 0.0 {
             let state = app.other_group_state(repo, None);
@@ -363,34 +392,71 @@ fn draw_repository_row(
     icons::folder_small(frame, (icon + 6.0, cy), p.text_muted, clip);
     // 仓库名用正文字号，比下面小号淡色的组名高一级。
     let name = app.git_repository_name(repo);
-    let mut x = ui_text(frame, app, name_x, band, &name, ink, clip);
+    let end = ui_text(frame, app, name_x, band, &name, ink, clip);
+    let branch = CommitTarget::OtherBranch(repo);
+    draw_branch_sync(app, frame, (band, clip), end, (&state, branch), hits);
+    if !quiet {
+        draw_count_pill(app, frame, band, &count, list);
+    }
+    // 箭头、勾选框的点击区域先记，整行的后记：点在它们上面只折叠、勾选，不切换仓库。
+    hits.push((band.intersect(list), target));
+}
+
+/// 在仓库标题行 `band` 中仓库名之后（名字结束于 `x`）画所在的分支和与上游的差异，只画在
+/// `clip` 之内。
+///
+/// 分支是一个可以点的小块，命中目标为 `target`；有提交可推送或拉取时差异用强调色。
+fn draw_branch_sync(
+    app: &App,
+    frame: &mut Frame<'_>,
+    (band, clip): (Rect, Rect),
+    mut x: f32,
+    (state, target): (&crate::app::git::location_picker::PlaceState, CommitTarget),
+    hits: &mut Vec<(Rect, CommitTarget)>,
+) {
+    let p = &*app.palette;
+    let cy = band.y + COMMIT_ROW / 2.0;
     if let Some(head) = &state.head {
-        // 分支是一个可以点的小块：点了切换到这个仓库并展开它的分支选择面板。
-        let branch = CommitTarget::OtherBranch(repo);
-        let on = app.pointer.hover == Hover::Commit(branch);
+        let on = app.pointer.hover == Hover::Commit(target);
         let ink = if on { p.text } else { p.text_dim };
         let left = x + BRANCH_LEAD - 8.0;
         let size = app.fonts.ui_small;
-        let end = x + BRANCH_LEAD + BRANCH_TEXT + frame.measure(FontKind::Ui, size, head);
+        let end = x + BRANCH_LEAD + BRANCH_TEXT + frame.measure(Font::ui(size), head);
         let chip = Rect::new(left, band.y + 3.0, end + 6.0 - left, band.h - 6.0);
         draw_button(frame, p, chip, clip, on, false);
         x += BRANCH_LEAD;
         icons::branch_small(frame, (x, cy), ink, clip);
         x = ui_text_small(frame, app, x + BRANCH_TEXT, band, head, ink, clip);
-        hits.push((chip.intersect(clip), branch));
+        hits.push((chip.intersect(clip), target));
     }
-    // 与上游的差异跟在分支名后面：有提交可推送或拉取时用强调色。
     let sync = match (state.behind, state.ahead) {
-        (0, 0) => String::new(),
+        (0, 0) => return,
         (0, ahead) => format!("↑{ahead}"),
         (behind, 0) => format!("↓{behind}"),
         (behind, ahead) => format!("↓{behind} ↑{ahead}"),
     };
-    if !sync.is_empty() {
-        ui_text_small(frame, app, x + 8.0, band, &sync, p.accent, clip);
-    }
-    draw_count_pill(app, frame, band, &count, list);
-    // 箭头、勾选框的点击区域先记，整行的后记：点在它们上面只折叠、勾选，不切换仓库。
+    ui_text_small(frame, app, x + 8.0, band, &sync, p.accent, clip);
+}
+
+/// 画「没有更改的仓库」一组的标题行：折叠箭头、组名，右端是仓库数。点这一行展开或收起。
+fn draw_quiet_group(
+    app: &App,
+    frame: &mut Frame<'_>,
+    (list, band): (Rect, Rect),
+    hits: &mut Vec<(Rect, CommitTarget)>,
+) {
+    let p = &*app.palette;
+    let target = CommitTarget::QuietRepositories;
+    shade_hovered(app, frame, (list, band), target);
+    let (count, any_changed) = app.quiet_repositories();
+    let cy = band.y + COMMIT_ROW / 2.0;
+    let arrow = band.x + ARROW;
+    let open = app.quiet_repositories_open(any_changed);
+    let turn = app.other_fold_turn(OtherRow::QuietGroup, open) * std::f32::consts::FRAC_PI_2;
+    icons::chevron_turned(frame, (arrow, cy), 6.0, turn, p.text_dim, list);
+    let title = t!("git-commit-group-quiet");
+    ui_text_small(frame, app, arrow + ICON, band, title, p.text_muted, list);
+    draw_count_pill(app, frame, band, &count.to_string(), list);
     hits.push((band.intersect(list), target));
 }
 
@@ -402,7 +468,7 @@ fn draw_other_checkbox(
     state: Option<bool>,
     list: Rect,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let border = p.text_dim.alpha(0.55);
     icons::checkbox(frame, at, state, p.accent, border, p.text_on_accent, list);
 }
@@ -412,31 +478,8 @@ const BRANCH_LEAD: f32 = 14.0;
 /// 分支图标的中心到分支名的距离（逻辑像素）：图标宽约 10，与文字相隔 3。
 const BRANCH_TEXT: f32 = 8.0;
 
-/// 画行尾的暂存（`on` 为真，加号）或取消暂存（减号）按钮，位置与当前仓库各行悬停时的按钮相同；
-/// 返回它的左边缘。
-fn draw_stage_button(
-    app: &App,
-    frame: &mut Frame<'_>,
-    (list, band): (Rect, Rect),
-    target: CommitTarget,
-    on: bool,
-    hits: &mut Vec<(Rect, CommitTarget)>,
-) -> f32 {
-    let p = app.palette;
-    let rect = file_actions(band).1;
-    let hovered = app.pointer.hover == Hover::Commit(target);
-    draw_button(frame, p, rect, list, hovered, false);
-    let color = if hovered { p.text } else { p.text_muted };
-    match on {
-        true => icons::plus(frame, center(rect), 8.0, color, list),
-        false => icons::minus(frame, center(rect), 8.0, color, list),
-    }
-    hits.push((rect.intersect(list), target));
-    rect.x
-}
-
-/// 画另一个仓库里一组的标题行：折叠箭头、勾选框（勾选式下）、组名，右端是文件数；暂存区视图
-/// 中悬停时文件数换成暂存或取消暂存整组的按钮。与当前仓库改动列表的组标题同列。
+/// 画另一个仓库里一组的标题行：折叠箭头、勾选框（勾选式下）、组名，右端是文件数；悬停时文件数
+/// 左边是按钮（见 [`other_group_actions`]）。与当前仓库改动列表的组标题同列。
 fn draw_other_group(
     app: &App,
     frame: &mut Frame<'_>,
@@ -444,24 +487,35 @@ fn draw_other_group(
     (repo, group): (usize, OtherGroup),
     hits: &mut Vec<(Rect, CommitTarget)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let staging = app.git.commit.staging();
-    let count = |status: &Status| {
-        let entries = status.entries.iter();
-        entries.filter(|e| group.holds(e, staging)).count()
-    };
-    let count = app.other_status(repo, |_, status| count(status));
+    let summary = app.other_status(repo, |_, status| {
+        let mut count = 0usize;
+        let (mut added, mut removed) = (0usize, 0usize);
+        for entry in status.entries.iter().filter(|e| group.holds(e, staging)) {
+            count += 1;
+            if let Some((a, r)) =
+                file_line_stats(status, entry, staging, group == OtherGroup::Staged)
+            {
+                added += a;
+                removed += r;
+            }
+        }
+        let stats = (added > 0 || removed > 0).then_some((added, removed));
+        (count, stats)
+    });
+    let (count, stats) = summary.unwrap_or((0, None));
     let row = CommitTarget::OtherGroup(repo, group);
-    let staged = group == OtherGroup::Staged;
-    let stage = CommitTarget::OtherGroupStage(repo, !staged);
-    let hover = app.pointer.hover;
-    let hovered = hover == Hover::Commit(row) || hover == Hover::Commit(stage);
-    shade_hovered(app, frame, (list, band), row);
-    if staging && hovered {
-        draw_stage_button(app, frame, (list, band), stage, !staged, hits);
-    } else {
-        draw_count_pill(app, frame, band, &count.unwrap_or(0).to_string(), list);
+    let actions = other_group_actions(repo, group, staging);
+    let hovered = app.pointer.hover == Hover::Commit(row)
+        || matches!(app.pointer.hover, Hover::Commit(t) if actions.holds(t));
+    if hovered {
+        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
+        frame.rect_clipped(shade, RADIUS_ROW, app.palette.hover, list);
     }
+    let count = count.to_string();
+    let tail = count_tail(app, frame, &count);
+    draw_count_pill(app, frame, band, &count, list);
     let cy = band.y + COMMIT_ROW / 2.0;
     let arrow = band.x + ARROW + INDENT;
     let open = !app.other_folded(repo, Some(group));
@@ -478,30 +532,39 @@ fn draw_other_group(
             CommitTarget::OtherGroupFiles(repo, group),
         ));
     }
-    ui_text_small(
-        frame,
-        app,
-        check + ICON,
-        band,
-        group.title(),
-        p.text_muted,
-        list,
-    );
+    let title = group.title();
+    let title_x = check + ICON;
+    ui_text_small(frame, app, title_x, band, title, p.text_muted, list);
+    if hovered {
+        let strip = actions_home(band, actions.len(), tail);
+        draw_row_actions(app, frame, (strip, actions), list, hits);
+    } else {
+        let title_w = frame.measure(Font::ui(app.fonts.ui_small), title);
+        if let Some(stat) = LineStatLayout::place(
+            app,
+            frame,
+            stats,
+            (title_x, title_w, stat_right(band, tail)),
+        ) {
+            stat.draw(app, frame, band, 1.0, list);
+        }
+    }
     hits.push((band.intersect(list), row));
 }
 
-/// 画另一个仓库中的一个文件：图标、名字、淡色的所在目录，右端是状态字母。
+/// 画另一个仓库中的一个文件：图标、名字，平铺时加淡色的所在目录，右端是状态字母；悬停时状态
+/// 字母左边是按钮（见 [`other_file_actions`]），选中时铺选中的底色。
 ///
-/// `side` 是暂存区视图中这一行所在的部分：`Some(true)` 为已暂存，`Some(false)` 为未暂存；
-/// 此时行尾是取消暂存或暂存的按钮，状态字母在按钮左边。勾选式下为 `None`。
+/// `side` 是暂存区视图中这一行所在的部分：`Some(true)` 为已暂存，`Some(false)` 为未暂存；勾选式
+/// 下为 `None`。
 fn draw_other_file(
     app: &App,
     frame: &mut Frame<'_>,
     (list, band): (Rect, Rect),
-    (repo, entry, side): (usize, usize, Option<bool>),
+    (repo, entry, side, depth): (usize, usize, Option<bool>, usize),
     hits: &mut Vec<(Rect, CommitTarget)>,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let read = |root: &Path, status: &Status| {
         let entry = status.entries.get(entry)?;
         let name = entry.path.file_name()?.to_string_lossy().into_owned();
@@ -512,36 +575,46 @@ fn draw_other_file(
             Some(false) => entry.unstaged.unwrap_or(entry.shown()),
             None => entry.shown(),
         };
+        let stats = file_line_stats(status, entry, side.is_some(), side == Some(true));
         let fixed = entry.conflicted();
-        Some((name, dir.unwrap_or_default(), change, entry.is_dir, fixed))
+        let selected = (app.git.commit.other_selected.as_ref())
+            .is_some_and(|(r, path)| r == root && *path == entry.path);
+        Some((
+            name,
+            dir.unwrap_or_default(),
+            change,
+            stats,
+            entry.is_dir,
+            fixed,
+            selected,
+        ))
     };
-    let Some((name, dir, change, is_dir, fixed)) = app.other_status(repo, read).flatten() else {
+    let Some((name, dir, change, stats, is_dir, fixed, selected)) =
+        app.other_status(repo, read).flatten()
+    else {
         return;
     };
     let target = match side {
         Some(true) => CommitTarget::OtherStagedFile(repo, entry),
         _ => CommitTarget::OtherFile(repo, entry),
     };
-    shade_hovered(app, frame, (list, band), target);
-    // 悬停时右端的状态字母换成暂存或取消暂存的按钮。冲突中的文件在这里不能暂存：切换到该
-    // 仓库解决。
-    let stage = side
-        .filter(|_| !fixed)
-        .map(|staged| (CommitTarget::OtherStage(repo, entry, !staged), !staged));
+    let actions = other_file_actions((repo, entry), side, fixed);
     let hover = app.pointer.hover;
-    let stage =
-        stage.filter(|(stage, _)| hover == Hover::Commit(target) || hover == Hover::Commit(*stage));
-    let button = stage.map(|(stage, on)| {
-        // 悬停在按钮上时整行同样铺底色。
-        if hover == Hover::Commit(stage) {
-            let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-            frame.rect_clipped(shade, app.palette.hover, RADIUS_ROW, list);
-        }
-        draw_stage_button(app, frame, (list, band), stage, on, hits)
-    });
+    let hovered =
+        hover == Hover::Commit(target) || matches!(hover, Hover::Commit(t) if actions.holds(t));
+    let focused = app.focus == Focus::CommitList;
+    let shade_color = row_color(p, selected, focused, hovered);
+    if let Some(color) = shade_color {
+        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
+        frame.rect_clipped(shade, RADIUS_ROW, color, list);
+    }
+    let strip = hovered.then(|| actions_home(band, actions.len(), 0.0));
+    if let Some(strip) = strip {
+        draw_row_actions(app, frame, (strip, actions), list, hits);
+    }
     let cy = band.y + COMMIT_ROW / 2.0;
     // 缩进一层，与当前仓库平铺时的文件行同列：勾选式下前面是勾选框，暂存区视图中那一列没有。
-    let check = band.x + ARROW + INDENT + check_gap(app);
+    let check = band.x + ARROW + (depth + 1) as f32 * INDENT + check_gap(app);
     if check_gap(app) > 0.0 {
         let state = app.other_status(repo, |_, status| {
             (status.entries.get(entry)).and_then(|e| app.other_pick_state(e))
@@ -560,17 +633,55 @@ fn draw_other_file(
         draw_file_icon(frame, p, (icon_x + inset, cy), &name, list);
     }
     let letter = change.letter().to_string();
-    let letter_w = frame.measure(FontKind::Ui, app.fonts.ui_small, &letter);
+    let letter_w = frame.measure(Font::ui(app.fonts.ui_small), &letter);
     let letter_x = band.right() - END_CENTER - letter_w / 2.0;
-    if button.is_none() {
-        let color = git_color(p, change);
-        ui_text_small(frame, app, letter_x, band, &letter, color, list);
+    let stat = strip
+        .is_none()
+        .then(|| {
+            let min_room = frame
+                .measure(Font::ui(app.fonts.ui), &name)
+                .min(STAT_NAME_MIN);
+            LineStatLayout::place(app, frame, stats, (text_x, min_room, stat_right(band, 0.0)))
+        })
+        .flatten();
+    if let Some(stat) = &stat {
+        stat.draw(app, frame, band, 1.0, list);
     }
-    let text_end = button.map_or(letter_x - 8.0, |x| x - 4.0);
+    ui_text_small(
+        frame,
+        app,
+        letter_x,
+        band,
+        &letter,
+        git_color(p, change),
+        list,
+    );
+    let text_end = match (strip, &stat) {
+        (Some(s), _) => s.first.x - 4.0,
+        (None, Some(stat)) => stat.text_end(),
+        (None, None) => letter_x - 8.0,
+    };
     let clip = Rect::new(list.x, band.y, text_end - list.x, COMMIT_ROW).intersect(list);
-    let end = ui_text(frame, app, text_x, band, &name, file_color(change, p), clip);
-    if !dir.is_empty() {
-        ui_text_small(frame, app, end + 8.0, band, &dir, p.text_dim, clip);
+    let room = (text_end - text_x).max(0.0);
+    let dir = (app.git.commit.flat() && !dir.is_empty()).then_some(dir.as_str());
+    let parts = file_parts(app, frame, (&name, dir), Some(room));
+    let end = draw_file_parts(
+        app,
+        frame,
+        (text_x, band),
+        &parts,
+        (file_color(change, p), |_| 1.0),
+        clip,
+    );
+    // 和当前仓库使用相同的名称排版与截断渐隐，底色随这一行的悬停状态变化。
+    if end > text_end + 0.5 {
+        let solid = match shade_color {
+            Some(color) => crate::view::workspace::panel::over(p.sidebar_bg, color),
+            None => p.sidebar_bg,
+        };
+        let reach = NAME_FADE.min(room);
+        let edge = Rect::new(text_end - reach, band.y, reach, COMMIT_ROW);
+        frame.within(clip, |frame| fade(frame, edge, solid, false));
     }
     hits.push((band.intersect(list), target));
 }

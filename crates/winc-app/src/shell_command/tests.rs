@@ -134,8 +134,13 @@ fn the_authorized_script_quotes_paths() {
     );
     // AppleScript 字符串内的反斜杠和双引号要转义。
     assert_eq!(
-        authorized_script(r#"a "b" \c"#),
+        authorized_script(r#"a "b" \c"#, None),
         r#"do shell script "a \"b\" \\c" with administrator privileges"#
+    );
+    // 对话框中的说明同样转义。
+    assert_eq!(
+        authorized_script("cmd", Some(r#"save "hosts""#)),
+        r#"do shell script "cmd" with prompt "save \"hosts\"" with administrator privileges"#
     );
 }
 
@@ -162,10 +167,12 @@ fn waiting_and_new_instances_stay_in_the_foreground() {
 #[test]
 fn launching_a_bundle_passes_absolute_targets() {
     use crate::cli::Target;
-    let target = |path: &str, line, col| Target {
+    let target = |path: &str, line: Option<usize>, col: Option<usize>| Target {
         path: path.into(),
-        line,
-        col,
+        pos: line.map(|line: usize| {
+            let col = col.map(|col: usize| col + 1);
+            winc_editor::goto::TargetPos::point(line as i64 + 1, col)
+        }),
     };
     let bundle = Path::new("/Applications/My Apps/winc.app");
     let none = open_arguments(bundle, &Args::default());
@@ -184,6 +191,23 @@ fn launching_a_bundle_passes_absolute_targets() {
     let out = open_arguments(bundle, &args);
     assert_eq!(&out[3..7], ["--args", "/p", "/a b.rs:12:5", "/c.rs:1"]);
     assert_eq!(out[7], cwd.as_os_str());
+
+    // 要比较的文件写成 `--diff` 和两个绝对路径。
+    let args = Args {
+        diffs: vec![crate::cli::Diff {
+            left: "/p/a.rs".into(),
+            right: "relative".into(),
+        }],
+        ..Args::default()
+    };
+    let out = open_arguments(bundle, &args);
+    assert_eq!(&out[3..6], ["--args", "--diff", "/p/a.rs"]);
+    assert_eq!(out[6], cwd.as_os_str());
+
+    // 要合并的文件写成 `--merge` 和四个绝对路径；结果文件由它列为目标，不重复写出。
+    let args = crate::cli::parse(["-m", "/l", "/r", "/b", "/out"].map(Into::into)).unwrap();
+    let out = open_arguments(bundle, &args);
+    assert_eq!(&out[3..], ["--args", "--merge", "/l", "/r", "/b", "/out"]);
 }
 
 #[test]
@@ -194,11 +218,7 @@ fn only_unreadable_targets_are_reported() {
     let locked = dir.join("locked.txt");
     std::fs::write(&locked, "").unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let target = |path: std::path::PathBuf| Target {
-        path,
-        line: None,
-        col: None,
-    };
+    let target = Target::path;
     let mut args = Args {
         targets: vec![
             target(locked.clone()),
@@ -214,6 +234,13 @@ fn only_unreadable_targets_are_reported() {
     // root 不受文件权限限制（容器里的测试以 root 运行）。
     assert_eq!(failed, !readable_as_root);
     assert_eq!(args.targets.len(), if readable_as_root { 4 } else { 3 });
+
+    // 以分隔符结尾的不存在路径指目录：报告，不交出去新建同名的文件。
+    let mut folder = Args {
+        targets: vec![target(dir.join("missing/"))],
+        ..Args::default()
+    };
+    assert!(report_unreadable(&mut folder) && folder.targets.is_empty());
 
     // 临时打开留在前台，由后续流程报告。
     let mut wait = Args {

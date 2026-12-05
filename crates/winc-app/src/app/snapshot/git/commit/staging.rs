@@ -1,7 +1,10 @@
 //! 暂存区视图的测试：各项的状态取自暂存区，提交取暂存区的内容。
+//!
+//! 按段、按行暂存的测试打开整体的差异（上次提交 ↔ 工作区，编辑区中「显示当前文件的改动」
+//! 打开的就是它），勾选框显示各段在暂存区中的状态；从两组打开的分开显示的差异见 `split`。
 
 use super::*;
-use crate::app::git::Compare;
+use crate::app::git::Target;
 
 /// 返回 `root` 中 `HEAD` 里的 `src/main.rs`。
 fn head_main(root: &Path) -> String {
@@ -34,11 +37,11 @@ fn file_state(app: &App, path: &Path) -> Option<bool> {
 
 /// 返回当前差异标签中各段改动的暂存状态。
 fn picks(app: &App) -> Vec<winc_core::diff::Pick> {
-    let index = app.editor.active.unwrap();
-    let view = app.editor.documents[index].diff.as_deref().unwrap();
+    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let entry = app.diff_entry(view).unwrap();
-    let compare = app.diff_compare(index).expect("the diff has a compare");
-    app.git.commit.hunk_inclusions(entry, view, compare)
+    app.git
+        .commit
+        .hunk_inclusions(entry, view, app.active_diff_kind())
 }
 
 #[test]
@@ -56,10 +59,9 @@ fn only_the_staged_hunks_are_committed() {
     }
     let root = app.git.root.clone().unwrap();
     let file = root.join("src/main.rs");
-    app.preview_changes(&file, app.commit_compare(None));
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
-    // 两处改动各有一个勾选框，都没有暂存；勾上第一处（`value_5` 改成 500），它进入暂存区并从
-    // 「更改」中消失，文件变成「部分」。
+    // 两处改动各有一个勾选框，都没有暂存；勾上第一处（`value_5` 改成 500），文件变成「部分」。
     assert!(
         app.hits
             .diff
@@ -69,7 +71,7 @@ fn only_the_staged_hunks_are_committed() {
     assert_eq!(picks(&app), [Pick::Skip, Pick::Skip]);
     assert_eq!(file_state(&app, &file), None);
     app.press_diff(DiffTarget::Include(0));
-    assert_eq!(picks(&app), [Pick::Skip]);
+    assert_eq!(picks(&app), [Pick::Apply, Pick::Skip]);
     assert_eq!(file_state(&app, &file), Some(false));
     // 暂存区里只有这一处：与在终端里看到的一致。
     let staged = staged_diff(&root);
@@ -101,8 +103,8 @@ fn only_the_staged_hunks_are_committed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 暂存区视图：已暂存的文件列在「已暂存的更改」一组，其余在「更改」和「未跟踪的文件」；没有
-/// 勾选框，行尾和组标题上是加号、减号；只暂存了一部分的文件两组都有。提交取暂存区的内容。
+/// 暂存区视图：已暂存的文件列在「暂存的更改」一组，其余都在「更改」中；没有勾选框，行尾和
+/// 组标题上是加号、减号，组标题保留回滚；只暂存了一部分的文件两组都有。提交取暂存区的内容。
 #[test]
 fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
     let dir = search_folder("git-staging-view");
@@ -141,16 +143,7 @@ fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
         app.on_mouse_move(row.x + 40.0, row.y + 4.0);
         paint(app);
     };
-    // 显示暂存区时文件行的命中带组信息（见 `CommitTarget::FileIn`），按文件下标找。
-    let file_row = |app: &App, index: usize| {
-        (app.hits.commit.iter())
-            .find(|(_, t)| matches!(t, CommitTarget::File(i) | CommitTarget::FileIn(i, _) if *i == index))
-            .map(|(rect, _)| *rect)
-            .unwrap()
-    };
-    let row = file_row(&app, 0);
-    app.on_mouse_move(row.x + 40.0, row.y + 4.0);
-    paint(&mut app);
+    hover(&mut app, CommitTarget::File(0));
     assert!(hit(&app, CommitTarget::StageFile(0, false)).is_none());
     let plus = hit(&app, CommitTarget::StageFile(0, true)).unwrap();
     click(&mut app, (plus.x + 4.0, plus.y + 4.0));
@@ -179,7 +172,8 @@ fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
             .iter()
             .any(|e| e.path == new && e.untracked())
     );
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
+    assert_eq!(app.commit_scope(), Some(CommitScope::All(1)));
+    assert_eq!(app.commit_rows()[..], [changes.clone(), file(0), file(1)]);
 
     // 键盘：选中文件后按空格暂存。只提交暂存区里的内容，未跟踪的文件仍未跟踪。
     paint(&mut app);
@@ -196,7 +190,7 @@ fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
 }
 
 #[test]
-fn untracked_files_are_included_when_empty_index_commit_is_confirmed() {
+fn untracked_files_stay_out_of_the_commit_until_staged() {
     let Some((mut app, root)) = git_app("git-commit-untracked-staging", false) else {
         return;
     };
@@ -206,25 +200,24 @@ fn untracked_files_are_included_when_empty_index_commit_is_confirmed() {
     let (main, new) = (root.join("src/main.rs"), root.join("src/new.rs"));
     let status = app.git.status.clone().unwrap();
 
-    // 未跟踪的文件单独成组。空索引提交的确认范围包含它们。
-    assert!(!app.git.commit.group_collapsed(CommitGroup::Untracked));
+    // 未跟踪的文件列在「更改」中；没有暂存任何内容时「提交全部」仍不含未跟踪的文件。
     assert_eq!(file_state(&app, &new), None);
     assert_eq!(
-        app.git.commit.group_state(&status, CommitGroup::Untracked),
+        app.git.commit.group_state(&status, CommitGroup::Changes),
         None
     );
     assert_eq!(app.commit_files(), [main.clone(), new.clone()]);
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
+    assert_eq!(app.commit_scope(), Some(CommitScope::All(1)));
 
-    // 收起和展开不改变勾选；收起时切换文件跳过这一组。
-    app.press_commit(CommitTarget::Group(CommitGroup::Untracked));
-    assert_eq!(app.commit_files(), std::slice::from_ref(&main));
+    // 收起和展开「更改」不改变暂存状态；收起时不在这组的文件之间切换。
+    app.press_commit(CommitTarget::Group(CommitGroup::Changes));
+    assert!(app.commit_files().is_empty());
     assert_eq!(file_state(&app, &new), None);
-    app.press_commit(CommitTarget::Group(CommitGroup::Untracked));
+    app.press_commit(CommitTarget::Group(CommitGroup::Changes));
     assert_eq!(app.commit_files(), [main.clone(), new.clone()]);
 
-    // 勾上即暂存：成为新增的文件，移到「更改」一组；这时只提交暂存区里的它。
-    app.press_commit(CommitTarget::GroupCheck(CommitGroup::Untracked));
+    // 单独暂存新文件：成为新增的文件，移到「暂存的更改」；这时只提交暂存区里的它。
+    app.press_commit(CommitTarget::StageFile(1, true));
     assert_eq!(file_state(&app, &new), Some(true));
     let status = app.git.status.clone().unwrap();
     assert!(status.entries.iter().all(|e| !e.untracked()));
@@ -232,12 +225,21 @@ fn untracked_files_are_included_when_empty_index_commit_is_confirmed() {
     app.stage_paths(std::slice::from_ref(&new), false);
     assert_eq!(file_state(&app, &new), None);
 
-    app.git.commit.message.set_text("暂存并提交全部更改");
+    // 没有暂存时提交只包含已跟踪的改动，未跟踪的文件仍未跟踪。
+    app.git.commit.message.set_text("只提交改动");
     app.git_commit();
-    assert!(app.overlays.alert.is_some());
-    press_alert(&mut app, 0);
+    let status = app.git.status.clone().unwrap();
+    assert_eq!(status.entries.len(), 1);
+    assert_eq!(status.entries[0].path, new);
+    assert!(status.entries[0].untracked());
+
+    // 只剩未跟踪的文件时没有可以提交的内容；暂存以后随提交加入仓库。
+    assert_eq!(app.commit_scope(), None);
+    app.git.commit.message.set_text("加入新文件");
+    assert!(app.commit_blocker(&status).is_some());
+    app.press_commit(CommitTarget::GroupStage(CommitGroup::Changes));
+    app.git_commit();
     assert!(app.git.status.as_ref().unwrap().entries.is_empty());
-    assert!(root.join("src/new.rs").exists());
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -266,11 +268,10 @@ fn only_the_staged_lines_are_committed() {
     )
     .unwrap();
     app.git_refresh();
-    app.preview_changes(&file, app.commit_compare(None));
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
 
-    // 暂存 `added_b` 所在的那处改动（`value_5` 的改动与两行新增在同一处），它从「更改」中消失；
-    // 再打开「已暂存的更改」的差异，把 `added_b` 这一行取消暂存；另一处改动不暂存。
+    // 暂存 `added_b` 所在的那处改动，再把 `added_b` 这一行取消暂存；另一处改动不暂存。
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     let line = text.lines().position(|l| l == "let added_b = 2;").unwrap();
@@ -280,23 +281,16 @@ fn only_the_staged_lines_are_committed() {
         .position(|h| h.new.contains(&line))
         .unwrap();
     app.press_diff(DiffTarget::Include(hunk));
-    let staged = staged_diff(&root);
-    assert!(
-        staged.contains("+let added_a = 1;") && staged.contains("+let added_b = 2;"),
-        "{staged}"
-    );
-    app.preview_changes(&file, Compare::Staged);
-    paint(&mut app);
-    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
-    // 右侧是暂存区中的内容：`added_b` 在这一侧的行号。
-    let line = view
-        .new
-        .text
-        .lines()
-        .position(|l| l.to_string().trim_end() == "let added_b = 2;")
-        .unwrap();
+    assert_eq!(picks(&app)[hunk], winc_core::diff::Pick::Apply);
     app.press_diff(DiffTarget::IncludeLine(RIGHT, line));
     paint(&mut app);
+    assert!(
+        app.hits
+            .diff
+            .iter()
+            .any(|(_, t)| *t == DiffTarget::IncludeLine(RIGHT, line))
+    );
+    assert!(matches!(picks(&app)[hunk], winc_core::diff::Pick::Lines(_)));
     assert_eq!(file_state(&app, &file), Some(false));
     let staged = staged_diff(&root);
     assert!(staged.contains("+let added_a = 1;") && !staged.contains("added_b"));
@@ -311,11 +305,18 @@ fn only_the_staged_lines_are_committed() {
     assert!(std::fs::read_to_string(&file).unwrap().contains("added_b"));
 
     // 再暂存这一行：这处改动全部暂存。
-    app.preview_changes(&file, app.commit_compare(None));
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
+    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     let line = text.lines().position(|l| l == "let added_b = 2;").unwrap();
+    let hunk = view
+        .hunks
+        .iter()
+        .position(|h| h.new.contains(&line))
+        .unwrap();
     app.press_diff(DiffTarget::IncludeLine(RIGHT, line));
+    assert_eq!(picks(&app)[hunk], winc_core::diff::Pick::Apply);
     assert!(staged_diff(&root).contains("+let added_b = 2;"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -342,11 +343,12 @@ fn a_file_edited_after_staging_is_partly_staged() {
     app.git_refresh();
     assert_eq!(file_state(&app, &file), Some(false));
 
-    // 两处改动：`value_5` 与 `value_30` 都是暂存之后又改的，都没有暂存；删掉的 `value_50` 已经
-    // 在暂存区里，不出现在「更改」中。
-    app.preview_changes(&file, app.commit_compare(None));
+    // 三处改动：`value_5` 暂存后又改过，`value_30` 是新的改动，删掉的 `value_50` 已暂存。
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
-    assert_eq!(picks(&app), [Pick::Skip, Pick::Skip]);
+    let now = picks(&app);
+    assert!(matches!(now[0], Pick::Lines(_)), "{now:?}");
+    assert_eq!(now[1..], [Pick::Skip, Pick::Apply]);
 
     app.git.commit.message.set_text("暂存时的内容");
     app.git_commit();
@@ -357,10 +359,11 @@ fn a_file_edited_after_staging_is_partly_staged() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 两处改动内容相同（加入了同样的一行）时各自暂存：暂存其中一处只有这一处进入暂存区，再在
-/// 「已暂存的更改」的差异里取消；提交时也只有暂存的那一处。
+/// 两处改动内容相同（加入了同样的一行）时各自暂存：暂存其中一处只有这一处进入暂存区，再点
+/// 一次取消；提交时也只有暂存的那一处。
 #[test]
 fn identical_changes_are_staged_one_by_one() {
+    use winc_core::diff::Pick;
     let dir = search_folder("git-identical-hunks-staging");
     if !long_repo(&dir) {
         return;
@@ -385,7 +388,7 @@ fn identical_changes_are_staged_one_by_one() {
         );
     std::fs::write(&file, &disk).unwrap();
     app.git_refresh();
-    app.preview_changes(&file, app.commit_compare(None));
+    app.fetch_changes(&file, Target::Open);
     paint(&mut app);
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let same: Vec<usize> = (0..view.hunks.len())
@@ -394,29 +397,18 @@ fn identical_changes_are_staged_one_by_one() {
     assert_eq!(same.len(), 2, "two changes with the same content");
     let (first, second) = (same[0], same[1]);
 
-    // 暂存第一处：只有它暂存，并从「更改」中消失；在「已暂存的更改」的差异里再点一次取消。
+    // 暂存第一处：只有它暂存；再点一次取消。
     app.press_diff(DiffTarget::Include(first));
-    let staged = staged_diff(&root);
-    assert_eq!(staged.matches("+let same = 1;").count(), 1, "{staged}");
-    assert!(staged.contains("let value_20 = 20;"), "{staged}");
-    app.preview_changes(&file, Compare::Staged);
-    paint(&mut app);
-    app.press_diff(DiffTarget::Include(0));
+    let now = picks(&app);
+    assert_eq!((&now[first], &now[second]), (&Pick::Apply, &Pick::Skip));
+    app.press_diff(DiffTarget::Include(first));
+    assert!(picks(&app).iter().all(|p| *p == Pick::Skip));
     assert_eq!(staged_diff(&root), "");
 
     // 暂存第二处后提交：提交里只有第二处加的那一行。
-    app.preview_changes(&file, app.commit_compare(None));
-    paint(&mut app);
     app.press_diff(DiffTarget::Include(second));
-    let staged = staged_diff(&root);
-    assert_eq!(staged.matches("+let same = 1;").count(), 1, "{staged}");
-    assert!(
-        staged.contains(
-            " let value_40 = 40;
-+let same = 1;"
-        ),
-        "{staged}"
-    );
+    let now = picks(&app);
+    assert_eq!((&now[first], &now[second]), (&Pick::Skip, &Pick::Apply));
     app.git.commit.message.set_text("only the second");
     app.git_commit();
     let head = head_main(&root);
@@ -426,6 +418,9 @@ fn identical_changes_are_staged_one_by_one() {
 }
 
 /// 文件树和标签的右键菜单对有更改的文件提供暂存、取消暂存与回滚；没有更改的文件没有这几项。
+/// 暂存区视图中回滚只放弃未暂存的更改，与提交视图相同；勾选式下回滚到上次提交。
+///
+/// 回归：暂存区视图中从文件树、标签回滚，已暂存的更改也被放弃。
 #[test]
 fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     use crate::app::input::context_menu::MenuCommand::{CommitCheck, FileHistory, GitRollbackFile};
@@ -436,11 +431,20 @@ fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     app.git.commit.set_staging(true);
     let file = root.join("Cargo.toml");
     let before = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, format!("{before}# changed\n")).unwrap();
+    let staged = format!("{before}# staged\n");
+    std::fs::write(&file, &staged).unwrap();
     app.git_refresh();
     let commands = |app: &mut App, target: MenuTarget| -> Vec<_> {
         app.open_context_menu(target, (0.0, 0.0));
         menu_commands(app).into_iter().map(|(c, _)| c).collect()
+    };
+    let index = |root: &Path| {
+        let out = std::process::Command::new("git")
+            .args(["show", ":Cargo.toml"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
     };
 
     let listed = commands(&mut app, MenuTarget::Tree(Some(file.clone())));
@@ -451,7 +455,7 @@ fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
     app.run_menu_command(CommitCheck(true));
     assert_eq!(file_state(&app, &file), Some(true));
 
-    // 已全部暂存的文件只有「取消暂存」；标签的菜单相同。
+    // 已全部暂存的文件只有「取消暂存」，没有可回滚的未暂存更改；标签的菜单相同。
     app.open_path(&file);
     let id = app.editor.active().unwrap().id;
     let listed = commands(&mut app, MenuTarget::Tab(id));
@@ -459,13 +463,32 @@ fn the_tree_and_tab_menus_stage_and_roll_back_a_changed_file() {
         listed.ends_with(&[FileHistory, CommitCheck(false)]),
         "{listed:?}"
     );
-    app.run_menu_command(CommitCheck(false));
-    assert_eq!(file_state(&app, &file), None);
 
-    // 回滚恢复为上次提交的内容，之后该文件没有更改，菜单里也没有这几项。
+    // 暂存后又修改：回滚只放弃未暂存的更改，工作区恢复为暂存区的内容，暂存区不变。
+    std::fs::write(&file, format!("{staged}# unstaged\n")).unwrap();
+    app.git_refresh();
+    let listed = commands(&mut app, MenuTarget::Tab(id));
+    assert!(
+        listed.ends_with(&[
+            FileHistory,
+            CommitCheck(true),
+            CommitCheck(false),
+            GitRollbackFile
+        ]),
+        "{listed:?}"
+    );
+    app.run_menu_command(GitRollbackFile);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), staged);
+    assert_eq!(index(&root), staged);
+
+    // 勾选式下回滚到上次提交，暂存区一起恢复；之后该文件没有更改，菜单里也没有这几项。
+    app.git.commit.set_staging(false);
+    std::fs::write(&file, format!("{staged}# unstaged\n")).unwrap();
+    app.git_refresh();
     let _ = commands(&mut app, MenuTarget::Tree(Some(file.clone())));
     app.run_menu_command(GitRollbackFile);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(index(&root), before);
     let listed = commands(&mut app, MenuTarget::Tree(Some(file)));
     assert!(listed.ends_with(&[FileHistory]), "{listed:?}");
     let _ = std::fs::remove_dir_all(&root);
@@ -506,180 +529,167 @@ fn files_staged_in_the_terminal_show_as_checked_and_commit_the_index() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 「暂存全部更改」在暂存区视图中包含未跟踪的文件，勾选式下不包含。
 #[test]
-fn the_commit_button_says_commit_all_until_something_is_staged() {
-    let Some((mut app, root)) = git_app("git-commit-scope-staging", false) else {
+fn stage_all_matches_the_changes_group() {
+    let Some((mut app, root)) = git_app("git-stage-all-untracked", false) else {
         return;
     };
+    let new = root.join("src/new.rs");
+    app.run_action(Action::GitStageAll);
+    assert!(staged_diff(&root).contains("src/main.rs"));
+    assert!(!staged_diff(&root).contains("src/new.rs"));
+    app.run_action(Action::GitUnstageAll);
+
     app.git.commit.set_staging(true);
-    app.run_action(Action::ShowCommit);
-    paint(&mut app);
-    // 空索引时确认全部更改，暂存以后只提交暂存区里的文件。
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
-    app.press_commit(CommitTarget::GroupCheck(CommitGroup::Changes));
-    assert_eq!(app.commit_scope(), Some(CommitScope::Staged(1)));
-
-    // 修改上一次提交时不写范围。
-    app.git.commit.amend = true;
-    assert_eq!(app.commit_scope(), None);
-    app.git.commit.amend = false;
-
-    // 游离 `HEAD` 时也写文件数，分支写在上方的分支行里。
-    git_in(&root, &["checkout", "-q", "--detach"]);
-    app.git_refresh();
-    assert_eq!(app.commit_scope(), Some(CommitScope::Staged(1)));
-
+    app.run_action(Action::GitStageAll);
+    assert_eq!(file_state(&app, &new), Some(true));
+    let status = app.git.status.as_ref().unwrap();
+    assert!(status.entries.iter().all(|e| e.unstaged.is_none()));
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 截图：暂存区视图（`commit-staging-*`），有已暂存、只暂存了一部分、未暂存和未跟踪的文件，鼠标
-/// 停在「更改」中的一行上，行尾是「回滚」「暂存」。
+/// 暂存区视图的树形显示：目录行悬停时行尾是加号（「已暂存的更改」一组里是减号），暂存或取消
+/// 暂存这个目录下的全部文件。
 #[test]
-#[ignore = "截图，手动运行"]
-fn shoot_staging_view() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let dir = search_folder(&format!("commit-staging-{theme}"));
-        if !long_repo(&dir) {
-            return;
-        }
-        std::fs::write(dir.join("src/config.rs"), "pub struct Config;\n").unwrap();
-        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
-        std::fs::write(dir.join("notes.md"), "# notes\n").unwrap();
-        git_in(&dir, &["add", "src/config.rs", "src/main.rs"]);
-        let main = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
-        let later = main.replace("let value_30 = 30;", "let value_30 = 3000;");
-        std::fs::write(dir.join("src/main.rs"), later).unwrap();
-        let mut app = app_with(&dir, dark);
-        app.git.commit.set_staging(true);
-        app.settings_toggle(Setting::GitModule);
-        app.run_action(Action::ShowCommit);
-        app.edit_field(|f| f.insert("调整配置"));
-        paint(&mut app);
-        let rows = app.commit_rows();
-        let changes = rows
-            .iter()
-            .position(|r| *r == CommitRow::Group(CommitGroup::Changes));
-        let index = match rows.get(changes.unwrap() + 1) {
-            Some(CommitRow::File { index, .. }) => *index,
-            _ => return,
-        };
-        let listed = |(_, t): &&(Rect, CommitTarget)| *t == CommitTarget::File(index);
-        let row = app.hits.commit.iter().rfind(listed).unwrap().0;
-        app.on_mouse_move(row.x + 60.0, row.y + 4.0);
-        shoot(&mut app, &format!("commit-staging-{theme}"));
-        let _ = std::fs::remove_dir_all(&dir);
+fn folders_stage_and_unstage_everything_under_them() {
+    let dir = search_folder("git-staging-folder");
+    if !make_repo(&dir) {
+        return;
     }
-}
-
-/// 「显示暂存区」在设置的「Git」一页和提交视图的「⋯」菜单中是同一项：在一处切换，另一处随之
-/// 变化，提交视图立即换成对应的方式。
-#[test]
-fn the_staging_area_setting_and_the_menu_item_are_one_switch() {
-    use crate::app::input::context_menu::MenuCommand::CommitStagingArea;
-    use crate::layout::{Setting, SettingsPage};
-    let Some((mut app, root)) = git_app("git-staging-setting", false) else {
-        return;
-    };
-    app.run_action(Action::ShowCommit);
-    // 默认显示暂存区；从关闭状态开始，验证两处开关是同一项（打开提交视图会重新读配置）。
-    app.config.git_staging_area = Some(false);
-    app.git.commit.set_staging(false);
-    assert_eq!(Setting::GitStagingArea.page(), SettingsPage::Git);
-    assert!(!app.switch_on(Setting::GitStagingArea));
-    assert!(!app.git.commit.staging() && !app.menu_checked(CommitStagingArea));
-
-    app.run_commit_more_command(CommitStagingArea);
-    assert!(app.git.commit.staging() && app.menu_checked(CommitStagingArea));
-    assert_eq!(app.config.git_staging_area, Some(true));
-    let groups = |app: &App| -> Vec<CommitRow> {
-        let rows = app.commit_rows();
-        let titles = rows.iter().filter(|r| matches!(r, CommitRow::Group(_)));
-        titles.cloned().collect()
-    };
-    // 暂存区中没有内容：只有「更改」和「未跟踪的文件」，按钮是「提交全部」。
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
-    assert!(!groups(&app).contains(&CommitRow::Group(CommitGroup::Staged)));
-
-    app.settings_toggle(Setting::GitStagingArea);
-    assert!(!app.git.commit.staging() && !app.menu_checked(CommitStagingArea));
-    assert_eq!(app.config.git_staging_area, Some(false));
-    assert_eq!(app.commit_scope(), Some(CommitScope::Staged(1)));
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 同一文件同时有暂存和未暂存的改动时，两组比较的版本不同：「已暂存的更改」比较上次提交与暂存
-/// 区，右侧只读；「更改」比较暂存区与工作区。点哪一组的文件行，差异就用那一组的基准。
-#[test]
-fn the_two_groups_compare_against_the_index() {
-    let Some((mut app, root)) = git_app("git-staging-two-bases", false) else {
-        return;
-    };
-    let file = root.join("src/main.rs");
-    app.run_action(Action::ShowCommit);
+    let mut app = app_with(&dir, false);
     app.git.commit.set_staging(true);
-
-    // 先暂存一处改动，再改另一处：文件同时出现在两组里。
-    let first = "fn main() {\n    a();\n}\n";
-    std::fs::write(&file, first).unwrap();
-    app.stage_paths(std::slice::from_ref(&file), true);
-    let second = "fn main() {\n    a();\n    b();\n}\n";
-    std::fs::write(&file, second).unwrap();
-    app.git_refresh();
+    app.git.commit.set_flat(false);
+    app.settings_toggle(Setting::GitModule);
+    if git_unusable(&app) {
+        return;
+    }
+    app.run_action(Action::ShowCommit);
     paint(&mut app);
-
-    let status = app.git.status.clone().unwrap();
-    let index = (status.entries.iter())
-        .position(|e| e.path == file)
-        .unwrap();
-    // 每次按键前都从最新的命中中取目标：预览会改变 `generation`，旧命中会被拒绝。
-    let row = |app: &App, group: CommitGroup| -> CommitTarget {
-        (app.hits.commit.iter())
-            .map(|(_, t)| *t)
-            .find(|t| matches!(t, CommitTarget::FileIn(i, g) if *i == index && *g == group))
-            .expect("the file is listed in the group")
+    let root = app.git.root.clone().unwrap();
+    let (main, new) = (root.join("src/main.rs"), root.join("src/new.rs"));
+    let src = |app: &App, group| {
+        (app.commit_rows().iter())
+            .position(|r| matches!(r, CommitRow::Dir { group: g, dir, .. } if *g == group && dir == Path::new("src")))
+            .unwrap()
     };
-    let head = head_main(&root);
+    let hit = |app: &App, t: CommitTarget| {
+        let found = app.hits.commit.iter().find(|(_, h)| *h == t);
+        found.map(|(rect, _)| *rect)
+    };
+    let press = |app: &mut App, row: usize, on: bool| {
+        let band = hit(app, CommitTarget::Dir(row)).unwrap();
+        app.on_mouse_move(band.x + 40.0, band.y + 4.0);
+        paint(app);
+        assert!(hit(app, CommitTarget::DirStage(row, !on)).is_none());
+        let button = hit(app, CommitTarget::DirStage(row, on)).unwrap();
+        click(app, (button.x + 4.0, button.y + 4.0));
+        paint(app);
+    };
 
-    // 「已暂存的更改」：上次提交 ↔ 暂存区，右侧是暂存区中的内容，只读。
-    let target = row(&app, CommitGroup::Staged);
-    app.press_commit(target);
+    // 「更改」里的 `src`：加号同时暂存改过的 `main.rs` 和未跟踪的 `new.rs`。
+    let row = src(&app, CommitGroup::Changes);
+    // 不悬停时没有按钮。
+    assert!(hit(&app, CommitTarget::DirStage(row, true)).is_none());
+    let band = hit(&app, CommitTarget::Dir(row)).unwrap();
+    app.on_mouse_move(band.x + 40.0, band.y + 4.0);
     paint(&mut app);
-    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
-    assert_eq!(view.old.text.to_string().trim_end(), head.trim_end());
-    assert_eq!(view.new.text.to_string(), first);
-    assert!(view.old.title.starts_with("HEAD"), "{}", view.old.title);
-    assert!(view.new.path.is_none(), "the staged side is read-only");
-    let tab = app.editor.active.unwrap();
+    shoot_if_asked(&mut app, "git-staging-folder");
+    press(&mut app, row, true);
+    assert_eq!(file_state(&app, &main), Some(true));
+    assert_eq!(file_state(&app, &new), Some(true));
+    // 「暂存的更改」里的 `src`：减号把两个都取消暂存。
+    let row = src(&app, CommitGroup::Staged);
+    press(&mut app, row, false);
+    assert_eq!(file_state(&app, &main), None);
+    let status = app.git.status.clone().unwrap();
+    assert!(
+        status
+            .entries
+            .iter()
+            .any(|e| e.path == new && e.untracked())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // 「更改」：暂存区 ↔ 工作区，左侧是暂存区中的内容，右侧可以编辑。
-    let target = row(&app, CommitGroup::Changes);
-    app.on_mouse_move(5.0, 5.0);
-    app.press_commit(target);
+/// 暂存区视图中回滚「更改」只放弃未暂存的更改，未跟踪的文件移到废纸篓；「暂存的更改」没有回滚
+/// 按钮。
+#[test]
+fn rolling_back_changes_keeps_what_is_staged() {
+    let Some((mut app, root)) = git_app("git-staging-group-rollback", false) else {
+        return;
+    };
+    app.settings_toggle(Setting::GitStagingArea);
+    app.trash = |path| std::fs::remove_file(path);
+    let main = root.join("src/main.rs");
+    let added = root.join("src/added.rs");
+    let config = root.join("src/config.rs");
+    let new = root.join("src/new.rs");
+    let before_config = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&main, "staged\n").unwrap();
+    std::fs::write(&added, "first\n").unwrap();
+    git_in(&root, &["add", "src/main.rs", "src/added.rs"]);
+    std::fs::write(&main, "staged\nnot staged\n").unwrap();
+    std::fs::write(&added, "first\nsecond\n").unwrap();
+    std::fs::write(&config, "pub struct Updated;\n").unwrap();
+    app.git_refresh();
+    app.run_action(Action::ShowCommit);
     paint(&mut app);
-    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
-    assert_eq!(view.old.text.to_string(), first);
-    assert_eq!(view.new.text.to_string(), second);
-    assert!(view.new.path.is_some());
-    // 同一个文件只有一个预览标签。
-    assert_eq!(app.editor.active, Some(tab));
-    let previews = (app.editor.documents.iter())
-        .filter(|d| d.diff.is_some())
-        .count();
-    assert_eq!(previews, 1);
+    let hover = |app: &mut App, group: CommitGroup| {
+        let target = CommitTarget::Group(group);
+        let rect = app
+            .hits
+            .commit
+            .iter()
+            .find(|(_, t)| *t == target)
+            .unwrap()
+            .0;
+        app.on_mouse_move(rect.x + 40.0, rect.y + 4.0);
+        paint(app);
+    };
+    let shown = |app: &App, target: CommitTarget| app.hits.commit.iter().any(|(_, t)| *t == target);
+
+    hover(&mut app, CommitGroup::Staged);
+    assert!(shown(&app, CommitTarget::GroupStage(CommitGroup::Staged)));
+    assert!(!shown(&app, CommitTarget::GroupRevert(CommitGroup::Staged)));
+    hover(&mut app, CommitGroup::Changes);
+    assert!(shown(&app, CommitTarget::GroupStage(CommitGroup::Changes)));
+    assert!(shown(&app, CommitTarget::GroupRevert(CommitGroup::Changes)));
+    app.press_commit(CommitTarget::GroupRevert(CommitGroup::Changes));
+
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), "staged\n");
+    assert_eq!(std::fs::read_to_string(&added).unwrap(), "first\n");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before_config);
+    assert!(!new.exists());
+    let diff = staged_diff(&root);
+    assert!(
+        diff.contains("+staged") && diff.contains("+first"),
+        "{diff}"
+    );
+    let status = app.git.status.as_ref().unwrap();
+    assert!(status.entries.iter().all(|e| e.unstaged.is_none()));
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 符号链接的改动只能整文件暂存或取消暂存：差异里没有勾选框，勾选式暂存下也没有勾选框。
 #[test]
 fn symbolic_links_have_no_partial_staging_controls() {
-    let Some((mut app, root)) = git_app("git-stage-link", false) else {
+    let dir = search_folder("git-stage-link");
+    if !long_repo(&dir) {
         return;
-    };
+    }
+    let mut app = app_with(&dir, false);
+    app.settings_toggle(Setting::GitModule);
+    if git_unusable(&app) {
+        return;
+    }
+    let root = app.git.root.clone().unwrap();
     let file = root.join("src/link.txt");
     std::fs::write(&file, "old-target").unwrap();
     git_in(&root, &["config", "core.symlinks", "false"]);
-    let output = git_command(&root)
+    let output = std::process::Command::new(super::super::git_program())
         .args(["hash-object", "-w", "--", "src/link.txt"])
+        .current_dir(&root)
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -692,7 +702,7 @@ fn symbolic_links_have_no_partial_staging_controls() {
 
     for staging in [true, false] {
         app.git.commit.set_staging(staging);
-        app.preview_changes(&file, app.commit_compare(None));
+        app.fetch_changes(&file, Target::Open);
         paint(&mut app);
         let view = app.editor.active().unwrap().diff.as_deref().unwrap();
         assert!(!view.hunks.is_empty());
@@ -702,5 +712,6 @@ fn symbolic_links_have_no_partial_staging_controls() {
             DiffTarget::Include(_) | DiffTarget::IncludeLine(_, _)
         )));
     }
-    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&dir);
 }
+mod split;

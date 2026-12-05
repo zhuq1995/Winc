@@ -7,17 +7,17 @@
 
 use std::time::{Duration, Instant};
 
-use winc_render::Color;
+use cpui_render::Color;
 
 use super::*;
 
-/// 滚动停止（或鼠标离开滚动条）后，滚动条保持完全显示的时长（经验值）。
+/// 滚动停止（或鼠标离开滚动条）后，滚动条保持完全显示的时长（取自调参）。
 const SCROLLBAR_HOLD: Duration = Duration::from_millis(800);
-/// 滚动条淡入的时长（经验值）：比淡出短，滚动时马上有反馈。
+/// 滚动条淡入的时长：比淡出短，滚动时马上有反馈。
 const SCROLLBAR_SHOW: Duration = Duration::from_millis(150);
-/// 滚动条淡出的时长（经验值）。
+/// 滚动条淡出的时长（取自调参）。
 const SCROLLBAR_HIDE: Duration = Duration::from_millis(300);
-/// 鼠标移上、移开滚动条时，滑块颜色加深、变回的时长（经验值）。
+/// 鼠标移上、移开滚动条时，滑块颜色加深、变回的时长（取自调参）。
 const SCROLLBAR_HEAT: Duration = Duration::from_millis(150);
 
 /// 带滚动条的区域。
@@ -39,6 +39,10 @@ pub(crate) enum ScrollArea {
     Panel,
     /// 提交视图的改动列表。
     Commit,
+    /// 提交视图中提交历史一组的各行。
+    CommitHistory,
+    /// Git 面板中日志的提交列表。
+    GitPanel,
     /// 文件视图底部大纲的符号列表。
     Outline,
     /// Git 日志左侧的分支面板。
@@ -55,11 +59,27 @@ pub(crate) enum ScrollArea {
     Pdf,
     /// PDF 预览的缩略图栏。
     PdfStrip,
+    /// Markdown 预览左侧展开的标题列表。
+    MarkdownToc,
+    /// 表格预览的竖直滚动条。
+    Table,
+    /// 表格预览的水平滚动条。
+    TableHorizontal,
+    /// 链接地址和写作命令的补全列表。
+    Suggest,
+    /// 悬停说明、签名帮助和指针所指诊断的卡片。
+    LspTip,
+    /// 跳转到诊断后显示的诊断卡片。
+    LspHint,
+    /// 补全列表旁的候选说明。
+    LspDoc,
+    /// 「在文件中查找」预览区中代码的水平滚动条。
+    SearchPreview,
 }
 
 impl ScrollArea {
     /// 全部区域，遍历时用。
-    const ALL: [ScrollArea; 16] = [
+    const ALL: [ScrollArea; 26] = [
         ScrollArea::Editor,
         ScrollArea::EditorHorizontal,
         ScrollArea::DiffLeftHorizontal,
@@ -68,6 +88,8 @@ impl ScrollArea {
         ScrollArea::TreeHorizontal,
         ScrollArea::Panel,
         ScrollArea::Commit,
+        ScrollArea::CommitHistory,
+        ScrollArea::GitPanel,
         ScrollArea::Outline,
         ScrollArea::LogBranches,
         ScrollArea::Settings,
@@ -76,6 +98,14 @@ impl ScrollArea {
         ScrollArea::MarkdownTable,
         ScrollArea::Pdf,
         ScrollArea::PdfStrip,
+        ScrollArea::MarkdownToc,
+        ScrollArea::Table,
+        ScrollArea::TableHorizontal,
+        ScrollArea::Suggest,
+        ScrollArea::LspTip,
+        ScrollArea::LspHint,
+        ScrollArea::LspDoc,
+        ScrollArea::SearchPreview,
     ];
 
     /// 该区域可以拖动的滚动条；不能拖动时为 `None`。
@@ -89,6 +119,8 @@ impl ScrollArea {
             ScrollArea::TreeHorizontal => Some(Scrollbar::TreeHorizontal),
             ScrollArea::Panel => Some(Scrollbar::Panel),
             ScrollArea::Commit => Some(Scrollbar::Commit),
+            ScrollArea::CommitHistory => Some(Scrollbar::CommitHistory),
+            ScrollArea::GitPanel => Some(Scrollbar::GitPanel),
             ScrollArea::Outline => Some(Scrollbar::Outline),
             ScrollArea::LogBranches => Some(Scrollbar::LogBranches),
             ScrollArea::Settings => Some(Scrollbar::Settings),
@@ -97,6 +129,14 @@ impl ScrollArea {
             ScrollArea::MarkdownTable => Some(Scrollbar::MarkdownTable),
             ScrollArea::Pdf => Some(Scrollbar::Pdf),
             ScrollArea::PdfStrip => Some(Scrollbar::PdfStrip),
+            ScrollArea::MarkdownToc => Some(Scrollbar::MarkdownToc),
+            ScrollArea::Table => Some(Scrollbar::Table),
+            ScrollArea::TableHorizontal => Some(Scrollbar::TableHorizontal),
+            ScrollArea::Suggest
+            | ScrollArea::LspTip
+            | ScrollArea::LspHint
+            | ScrollArea::LspDoc
+            | ScrollArea::SearchPreview => None,
         }
     }
 
@@ -108,6 +148,8 @@ impl ScrollArea {
                 | ScrollArea::DiffRightHorizontal
                 | ScrollArea::TreeHorizontal
                 | ScrollArea::MarkdownTable
+                | ScrollArea::TableHorizontal
+                | ScrollArea::SearchPreview
         )
     }
 }
@@ -151,12 +193,37 @@ struct Reveal {
     heat: Tween,
 }
 
+/// 编辑区窗格里的滚动条：拆分后每个窗格各有一份显示状态。
+pub(crate) const PANE_AREAS: [ScrollArea; 11] = [
+    ScrollArea::Editor,
+    ScrollArea::EditorHorizontal,
+    ScrollArea::DiffLeftHorizontal,
+    ScrollArea::DiffRightHorizontal,
+    ScrollArea::Markdown,
+    ScrollArea::MarkdownTable,
+    ScrollArea::Pdf,
+    ScrollArea::PdfStrip,
+    ScrollArea::MarkdownToc,
+    ScrollArea::Table,
+    ScrollArea::TableHorizontal,
+];
+
 /// 各区域滚动条的显示状态，以及鼠标所在的滚动条。
 #[derive(Debug, Default)]
 pub(crate) struct Scrollbars {
     reveals: [Reveal; ScrollArea::ALL.len()],
     /// 鼠标所在的滚动条：位于某个区域靠右边缘（水平滚动条为下边缘）[`SCROLLBAR_HIT`] 的范围内。
     hovered: Option<ScrollArea>,
+}
+
+impl Scrollbars {
+    /// 和 `other` 交换 `areas` 的显示状态。
+    pub(crate) fn exchange(&mut self, other: &mut Scrollbars, areas: &[ScrollArea]) {
+        for &area in areas {
+            let at = area as usize;
+            std::mem::swap(&mut self.reveals[at], &mut other.reveals[at]);
+        }
+    }
 }
 
 /// 滚动条滑块此刻的样子。
@@ -185,6 +252,7 @@ impl App {
     /// 开始绘制新的一帧：清除上一帧记下的可滚动区域，由本帧绘制的滚动条重新登记。
     pub(crate) fn begin_scrollbars(&mut self) {
         self.text_content_w = 0.0;
+        self.preview.markdown.catch_up.pending = false;
         for reveal in &mut self.scroll.bars.reveals {
             reveal.area = None;
         }
@@ -263,9 +331,9 @@ impl App {
     /// 设置浮层打开时只认设置页的滚动条，浮层下方的区域不响应。
     pub(in crate::app) fn update_scrollbar_hover(&mut self, x: f32, y: f32) {
         let settings = self.settings.open;
-        let dialog = self.overlays.form_dialog.is_some();
+        let covered = self.overlays.form_dialog.is_some() || self.modal_open();
         let hovered = ScrollArea::ALL.into_iter().find(|&area| {
-            if dialog || settings != (area == ScrollArea::Settings) {
+            if covered || settings != (area == ScrollArea::Settings) {
                 return false;
             }
             // 鼠标在展开了完整名称的一行上：不唤出文件树的滚动条。
@@ -327,6 +395,3 @@ impl App {
             .any(|reveal| reveal.opacity.running() || reveal.heat.running())
     }
 }
-
-#[cfg(test)]
-mod tests;

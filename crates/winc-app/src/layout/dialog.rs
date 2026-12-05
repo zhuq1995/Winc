@@ -26,6 +26,8 @@ pub const REBASE_PILL_W: f32 = 84.0;
 const REBASE_ROWS: usize = 10;
 /// 交互式变基信息框的高度（逻辑像素）：容纳约四行文字。
 const REBASE_MESSAGE_H: f32 = 84.0;
+/// 编辑提交说明的信息框高度（逻辑像素）：容纳约六行文字。
+const REWORD_MESSAGE_H: f32 = 124.0;
 /// 交互式变基上移、下移按钮的边长（逻辑像素）。
 const REBASE_MOVE: f32 = 28.0;
 
@@ -54,7 +56,7 @@ pub enum DialogPart {
     RebaseUp,
     /// 把选中的行下移。
     RebaseDown,
-    /// 「基于」的分支菜单。
+    /// 展开分支选择器或远程菜单的字段。
     Base,
     /// 输入框右端的选择按钮：「位置」的选目录，连接对话框中密钥文件的选文件。
     Change,
@@ -91,7 +93,7 @@ pub struct DialogLayout {
     pub labels: Vec<Rect>,
     /// 分支名的输入框。
     pub branch: Rect,
-    /// 「基于」的分支菜单。
+    /// 展开分支选择器或远程菜单的字段。
     pub base: Rect,
     /// 「位置」：只读的目录，和它右端选目录的按钮（新建工作树才有）。
     pub location: Option<(Rect, Rect)>,
@@ -227,11 +229,18 @@ impl DialogLayout {
     }
 
     /// 计算询问对话框的几何：`lines` 是说明文字的行数，`values` 是只读信息的行数，`inputs` 是输入框
-    /// 的个数（最多 3 个）。
+    /// 的个数（最多 3 个），`remember` 表示输入框下面有「记住密码」一项
+    /// （[`DialogPart::Checkout`]）。
     ///
     /// 窗口太窄时卡片缩到窗口以内，位置规则与 [`DialogLayout::compute`] 相同。标签在 `labels` 中
     /// 按只读信息、输入框的顺序排列。
-    pub fn question(window: Rect, lines: usize, values: usize, inputs: usize) -> Self {
+    pub fn question(
+        window: Rect,
+        lines: usize,
+        values: usize,
+        inputs: usize,
+        remember: bool,
+    ) -> Self {
         let w = QUESTION_W.min(window.w - SETTINGS_MARGIN * 2.0).max(0.0);
         let inner = (w - SETTINGS_PAD * 2.0).max(0.0);
         let x = SETTINGS_PAD;
@@ -258,6 +267,12 @@ impl DialogLayout {
         };
         let rows: Vec<Rect> = (0..values).map(|_| row(&mut y)).collect();
         let fields: Vec<Rect> = (0..inputs).map(|_| row(&mut y)).collect();
+        // 勾选框的左边与输入框的左边对齐，与上面一行的间隔同其他表单的勾选项。
+        let option = remember.then(|| {
+            let option = Rect::new(cx, y + 2.0, cw, DIALOG_FIELD_H);
+            y = option.bottom();
+            option
+        });
         y += 6.0;
         let confirm = Rect::new(
             x + inner - DIALOG_BUTTON_W,
@@ -289,6 +304,9 @@ impl DialogLayout {
             close: at(close),
             labels: labels.into_iter().map(at).collect(),
             branch: field(0),
+            options: (option.into_iter())
+                .map(|row| (DialogPart::Checkout, at(row)))
+                .collect(),
             cancel: at(cancel),
             confirm: at(confirm),
             ..DialogLayout::default()
@@ -355,10 +373,69 @@ impl DialogLayout {
         }
     }
 
-    /// 计算克隆仓库对话框的几何：地址和位置两行，版式与询问对话框相同。
-    pub fn clone_form(window: Rect) -> Self {
-        let mut layout = Self::question(window, 0, 0, 2);
-        let rect = std::mem::take(&mut layout.second);
+    /// 计算编辑提交说明对话框的几何：名称列与询问对话框相同，宽度与交互式变基相同。
+    ///
+    /// `values` 是提交一行，`branch` 是信息框，`labels` 依次是两行的名称。
+    pub fn reword(window: Rect) -> Self {
+        let w = REBASE_W.min(window.w - SETTINGS_MARGIN * 2.0).max(0.0);
+        let inner = (w - SETTINGS_PAD * 2.0).max(0.0);
+        let x = SETTINGS_PAD;
+        let cx = x + QUESTION_LABEL_W + DIALOG_LABEL_GAP;
+        let cw = (inner - QUESTION_LABEL_W - DIALOG_LABEL_GAP).max(0.0);
+        let header = Rect::new(0.0, 0.0, w, SETTINGS_HEADER);
+        let close = Rect::new(
+            w - 12.0 - BUTTON,
+            (SETTINGS_HEADER - BUTTON) / 2.0,
+            BUTTON,
+            BUTTON,
+        );
+        let mut y = header.bottom() + 4.0;
+        let commit = Rect::new(cx, y, cw, DIALOG_FIELD_H);
+        let commit_label = Rect::new(x, y, QUESTION_LABEL_W, DIALOG_FIELD_H);
+        y = commit.bottom() + DIALOG_GAP;
+        let field = Rect::new(cx, y, cw, REWORD_MESSAGE_H);
+        let field_label = Rect::new(x, y, QUESTION_LABEL_W, DIALOG_FIELD_H);
+        y = field.bottom() + DIALOG_GAP + 6.0;
+        let confirm = Rect::new(
+            x + inner - DIALOG_BUTTON_W,
+            y,
+            DIALOG_BUTTON_W,
+            SETTINGS_CONTROL_H,
+        );
+        let cancel = Rect::new(
+            confirm.x - 8.0 - DIALOG_BUTTON_W,
+            y,
+            DIALOG_BUTTON_W,
+            SETTINGS_CONTROL_H,
+        );
+        let h = confirm.bottom() + SETTINGS_PAD;
+        let room = (window.h - h).max(0.0);
+        let (dx, dy) = (
+            (window.x + (window.w - w) / 2.0).round(),
+            (window.y + room * 0.42).round(),
+        );
+        let at = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
+        DialogLayout {
+            card: at(Rect::new(0.0, 0.0, w, h)),
+            values: vec![at(commit)],
+            labels: vec![at(commit_label), at(field_label)],
+            header: at(header),
+            close: at(close),
+            branch: at(field),
+            cancel: at(cancel),
+            confirm: at(confirm),
+            ..DialogLayout::default()
+        }
+    }
+
+    /// 计算克隆仓库对话框的几何：地址、名称和位置三行，版式与询问对话框相同。
+    ///
+    /// 主按钮克隆中显示「正在克隆…」，按字定宽：`confirm_w` 是这一帧的按钮宽度，不足标准宽度时
+    /// 取标准宽度。
+    pub fn clone_form(window: Rect, confirm_w: f32) -> Self {
+        let mut layout = Self::question(window, 0, 0, 3, false);
+        layout.widen_confirm(confirm_w);
+        let rect = std::mem::take(&mut layout.third);
         let change = Rect::new(
             rect.right() - 2.0 - DIALOG_CHANGE_W,
             rect.y + 2.0,
@@ -371,8 +448,12 @@ impl DialogLayout {
 
     /// 计算连接远端主机对话框的几何：主机、端口和密钥文件三行，版式与克隆仓库相同；密钥
     /// 文件一行的右端有选文件的按钮，位置同「位置」一行的目录按钮。
-    pub fn connect_form(window: Rect) -> Self {
-        let mut layout = Self::question(window, 0, 0, 3);
+    ///
+    /// 主按钮的字随连接的进度变化（「连接」「正在安装服务程序…」等），按字定宽：`confirm_w`
+    /// 是这一帧的按钮宽度，不足标准宽度时取标准宽度。
+    pub fn connect_form(window: Rect, confirm_w: f32) -> Self {
+        let mut layout = Self::question(window, 0, 0, 3, false);
+        layout.widen_confirm(confirm_w);
         let rect = layout.third;
         layout.choose = Some(Rect::new(
             rect.right() - 2.0 - DIALOG_CHANGE_W,
@@ -381,6 +462,14 @@ impl DialogLayout {
             rect.h - 4.0,
         ));
         layout
+    }
+
+    /// 主按钮加宽到 `w`（不比原来窄）：右边缘不动，向左伸展，「取消」随之左移。
+    fn widen_confirm(&mut self, w: f32) {
+        let grow = (w.ceil() - self.confirm.w).max(0.0);
+        self.confirm.x -= grow;
+        self.confirm.w += grow;
+        self.cancel.x -= grow;
     }
 
     /// 输入框右端的选择按钮（[`DialogPart::Change`]）：「位置」的目录按钮，或密钥文件的选文件

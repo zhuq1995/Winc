@@ -1,10 +1,10 @@
 # 单窗口多项目：窗口交接约定
 
-一个 winc 进程只有一个系统窗口，窗口里按侧栏列表切换多个项目。改窗口、事件路由或项目状态前先读这一页。
+一个 winc 进程只有一个系统窗口，窗口里按侧栏列表切换多个项目。承载结构是上游的 `Winc`（`crates/winc-app/src/winc.rs`，`windows: Vec<Slot>`，每个项目一个 `App`）。改窗口、事件路由或项目状态前先读这一页。
 
 ## 资源归属
 
-- `crate::winc::Shell` 持有系统窗口、渲染器、红绿灯、显示链接和“被遮住”状态：同一时间只交给一个项目。
+- `crate::winc::Shell` 持有系统窗口、渲染器（`FrameRenderer`，测试时为离屏渲染器）、红绿灯、显示链接和“被遮住”状态：同一时间只交给一个项目。
 - Windows 的 `WindowInput` 更新句柄属于系统窗口，随 `Shell` 经 `App::take_window` / `App::put_window` 交接。当前项目每帧把控件位置同步给已安装的 `WM_NCHITTEST` 回调；后台项目不保留更新句柄。回归测试通过真实窗口的系统回调查询控件区域。
 - `App` 每个项目一个实例，持有编辑器、文档、终端及其辅助进程连接、文件树、搜索、Git、备份和项目自己的界面状态。
 - 切换项目（`Winc::activate`）用 `App::take_window` 取出旧项目的 `Shell`，用 `App::put_window` 接到新项目。保留两个项目的运行状态，窗口交接完成后请求显示当前条目。
@@ -27,13 +27,14 @@
 
 ## 打开与关闭
 
-- `App::open_folder` 在有应用层（`App::key` 非空）时只请求 `Request::OpenFolder`：已开着就切到那个项目，否则新开一个；离屏测试和测量没有应用层，直接在项目里打开。
+- `App::open_folder`：目录已开在某个项目里（`Shared::window_with` 查全部项目的根目录）时经 `focus_window_with` 请求 `Request::Focus(key)` 切到那个项目；已开着别的目录时按 `open_folder_in_new_window` 请求 `Request::NewWindow(Some(path))`（新开项目）、在当前项目切换或询问。
 - 新建项目复用 `Request::NewWindow`，语义是“新开一个项目”，不创建系统窗口。
 - macOS 普通项目会话的 `request_close_window` 隐藏共享窗口，保留项目和标签。临时会话走单独的窗口关闭流程。Windows/Linux 用 `request_quit` 与 `Winc::advance_quit` 逐个确认各项目。
-- `Winc::ask_to_quit` 先把窗口交给目标项目。取消保留全部项目，全部确认后窗口交回退出发起项目，退出现场以它作为 `State::last`。
+- `Winc::ask_to_quit` 先把窗口交给目标项目，退出状态保存在 `Quitting { active, asking, rest, agreed }`（上游的逐窗口询问 + fork 的发起新项目 `active`）。取消保留全部项目，全部确认后窗口交回退出发起项目，退出现场以它作为 `State::last`。
+- 上游的关闭前确认（`confirm_close`）在用户发起的入口询问：`ask_quit`，以及 `request_close_window`（macOS 临时窗口询问 `CloseWindow`，其余平台询问 `Quit` 后 `request_quit`）。
 - 关闭项目入口为侧栏 ✕、项目名称菜单与命令面板。最后一个项目关闭后留在开始页。
 - `Winc::new_window` 和 `Winc::open_targets` 在退出确认期间拦截新项目和外部打开请求。
-- `Pick::SaveAsClosing` 只续接所属文档的关闭请求。工作树移除确认留在发起项目，后台期间由该项目在重新接窗后显示。
+- 另存为经 `App::on_picked` 的 `closing.continuation` 只续接发起关闭的文档；取消或保存失败时清除 `deferred_close`。工作树移除确认留在发起项目，没有窗口的项目也先确认。
 - `App::take_window_state` 按离开窗口处理自动保存。
 - CLI 与转发多个目录各开一个项目，首个目录所在项目持有窗口。重选已有目录走 `activate`。开始页只在文档、终端和待处理关闭为空时复用。
 - 项目列表用 `App::project_label`（目录名），重名时用 `project_label_with_parent`；滚动与裁剪在 `view/workspace/projects.rs`，命中区域与之同源。

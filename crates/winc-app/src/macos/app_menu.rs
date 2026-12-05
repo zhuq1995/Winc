@@ -9,6 +9,7 @@ use objc2::runtime::Bool;
 
 use super::files::{ns_string, rust_string};
 use super::*;
+use crate::cli::Target;
 
 /// ⌘Q 时调用的回调，返回是否允许立即退出；只在主线程上设置和调用。
 type QuitHandler = Box<dyn Fn() -> bool + Send + Sync>;
@@ -116,17 +117,17 @@ fn add_should_reopen(class: &AnyClass, imp: ShouldReopen) -> bool {
 }
 
 /// 系统交来要打开的文件和目录时调用的回调；只在主线程上设置和调用。
-type OpenHandler = Box<dyn Fn(Vec<PathBuf>) + Send + Sync>;
+type OpenHandler = Box<dyn Fn(Vec<Target>) + Send + Sync>;
 
 static OPEN_HANDLER: OnceLock<OpenHandler> = OnceLock::new();
 
 /// 文件或目录拖到程序坞的图标上、在文件管理器里用「打开方式 → winc」或「服务 → 在 Winc 中
-/// 打开」打开时，以它们的路径调用 `open`（`application:openURLs:`、`openInWinc:userData:error:`）；
-/// winc 还没运行时，系统先启动它再交来。
+/// 打开」打开，或打开 `winc://file/…` 链接时，以要打开的目标调用 `open`
+/// （`application:openURLs:`、`openInWinc:userData:error:`）；winc 还没运行时，系统先启动它再交来。
 ///
 /// 必须在 `winit` 建好事件循环（已设置应用委托）之后、开始运行之前调用：启动时交来的那一批在
 /// `applicationDidFinishLaunching:` 之前就到了。只有第一次调用生效。
-pub fn on_open_files(open: impl Fn(Vec<PathBuf>) + Send + Sync + 'static) {
+pub fn on_open_files(open: impl Fn(Vec<Target>) + Send + Sync + 'static) {
     if OPEN_HANDLER.set(Box::new(open)).is_err() {
         return;
     }
@@ -140,7 +141,7 @@ pub fn on_open_files(open: impl Fn(Vec<PathBuf>) + Send + Sync + 'static) {
 }
 
 /// 实现 `- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls`：系统交来
-/// 要打开的文件和网址。
+/// 要打开的文件和 `winc://` 链接（见 [`crate::cli::link`]），其他网址跳过。
 extern "C-unwind" fn open_urls(
     _this: *mut AnyObject,
     _cmd: Sel,
@@ -148,19 +149,49 @@ extern "C-unwind" fn open_urls(
     urls: *mut AnyObject,
 ) {
     // SAFETY: `urls` 由 AppKit 传入，在整个调用期间有效（所有权归自动释放池），可为空；不为空时
-    // 是元素均为 NSURL 的 NSArray，满足 `file_paths` 的要求。
-    let paths = unsafe {
+    // 是元素均为 NSURL 的 NSArray，满足 `url_targets` 的要求。
+    let targets = unsafe {
         urls.as_ref()
-            .map(|urls| file_paths(urls))
+            .map(|urls| url_targets(urls))
             .unwrap_or_default()
     };
-    open_paths(paths);
+    open_targets(targets);
 }
 
-/// 把要打开的路径交给 [`on_open_files`] 登记的回调；没有路径时不调用。
-fn open_paths(paths: Vec<PathBuf>) {
-    if let Some(open) = OPEN_HANDLER.get().filter(|_| !paths.is_empty()) {
-        open(paths);
+/// 把要打开的目标交给 [`on_open_files`] 登记的回调；没有目标时不调用。
+fn open_targets(targets: Vec<Target>) {
+    if let Some(open) = OPEN_HANDLER.get().filter(|_| !targets.is_empty()) {
+        open(targets);
+    }
+}
+
+/// 不带行号的一项目标。
+fn whole(path: PathBuf) -> Target {
+    Target::path(path)
+}
+
+/// 取出 NSURL 数组中的文件和 `winc://` 链接，跳过其他网址。
+///
+/// # Safety
+///
+/// `urls` 必须是元素均为 NSURL 的有效 NSArray，且在调用期间有效。
+unsafe fn url_targets(urls: &AnyObject) -> Vec<Target> {
+    // SAFETY: 由调用方保证 `urls` 是有效的 NSArray；`count` 与 `objectAtIndex:` 是 NSArray 的
+    // 公开方法，下标小于 `count`；元素是 NSURL，由数组持有，在本次调用内有效，判空后使用；
+    // `absoluteString` 返回 NSURL 持有的 NSString 或 nil，判空后立即拷贝。
+    unsafe {
+        let count: usize = msg_send![urls, count];
+        (0..count)
+            .filter_map(|i| {
+                let url: *mut AnyObject = msg_send![urls, objectAtIndex: i];
+                let url = url.as_ref()?;
+                if let Some(path) = super::files::url_path(url) {
+                    return Some(whole(path));
+                }
+                let text: *mut AnyObject = msg_send![url, absoluteString];
+                crate::cli::link(&rust_string(text.as_ref()?)?)
+            })
+            .collect()
     }
 }
 
@@ -202,7 +233,7 @@ extern "C-unwind" fn open_service(
             .map(|p| service_paths(p))
             .unwrap_or_default()
     };
-    open_paths(paths);
+    open_targets(paths.into_iter().map(whole).collect());
 }
 
 /// 读出服务剪贴板中的文件路径。
@@ -217,10 +248,9 @@ unsafe fn service_paths(pasteboard: &AnyObject) -> Vec<PathBuf> {
     }
 
     // SAFETY: 由调用方保证 `pasteboard` 有效。`arrayWithObject:`、`numberWithBool:`、
-    // `dictionaryWithObject:forKey:` 和 `readObjectsForClasses:options:` 是公开 API，返回自动
-    // 释放的对象或 nil，判空后在本块内使用；NSURL 类对象可作为数组元素。
-    // `NSPasteboardURLReadingFileURLsOnlyKey` 是 AppKit 导出的常量字符串，在进程内一直有效；
-    // 选项限定只读取文件 URL，返回的数组元素均为 NSURL，满足 `file_paths` 的要求。
+    // `dictionaryWithObject:forKey:` 和 `readObjectsForClasses:options:` 是公开 API，返回自动释放的
+    // 对象或 nil，判空后在本块内使用；`NSPasteboardURLReadingFileURLsOnlyKey` 是 AppKit 导出的常量
+    // 字符串，一直有效，选项限定只读取文件 URL，数组元素均为 NSURL，满足 `file_paths`。
     unsafe {
         let classes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: class!(NSURL)];
         let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
@@ -283,6 +313,59 @@ fn add_open_urls(class: &AnyClass, imp: OpenUrls) -> bool {
     }
 }
 
+/// 在应用菜单之后加入包含系统字符面板命令的编辑菜单。
+fn add_edit_menu() {
+    let (Some(edit), Some(item), Some(empty)) = (
+        ns_string(winc_i18n::t!("menu-edit")),
+        character_palette_item(),
+        ns_string(""),
+    ) else {
+        return;
+    };
+    // SAFETY: 调用方在主线程调用。菜单栏由应用持有，初始化的菜单和菜单项由 Retained 持有，
+    // 加入菜单层级后由上一级持有。系统字符面板的动作由 NSApplication 实现。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        let menu: *mut AnyObject = msg_send![app, mainMenu];
+        let Some(menu) = menu.as_ref() else {
+            return;
+        };
+        let submenu: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSMenu), alloc];
+        let submenu: Retained<AnyObject> = msg_send![submenu, initWithTitle: &*edit];
+        let heading: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+        let heading: Retained<AnyObject> =
+            msg_send![heading, initWithTitle: &*edit, action: None::<Sel>, keyEquivalent: &*empty];
+        let () = msg_send![&*item, setTarget: app];
+        let () = msg_send![&*submenu, addItem: &*item];
+        let () = msg_send![&*heading, setSubmenu: &*submenu];
+        let count: isize = msg_send![menu, numberOfItems];
+        let () = msg_send![menu, insertItem: &*heading, atIndex: count.min(1)];
+    }
+}
+
+/// 创建绑定到系统字符面板动作的菜单项。
+fn character_palette_item() -> Option<Retained<AnyObject>> {
+    let title = ns_string(winc_i18n::t!("menu-emoji-symbols"))?;
+    let key = ns_string(" ")?;
+    // SAFETY: 在独立的 NSMenuItem 上调用公开的初始化和修饰键设置方法，字符串在调用期间有效。
+    unsafe {
+        let item: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSMenuItem), alloc];
+        let item: Option<Retained<AnyObject>> = msg_send![
+            item,
+            initWithTitle: &*title,
+            action: sel!(orderFrontCharacterPalette:),
+            keyEquivalent: &*key
+        ];
+        let item = item?;
+        let mask = super::dialogs::MOD_COMMAND | super::dialogs::MOD_CONTROL;
+        let () = msg_send![&*item, setKeyEquivalentModifierMask: mask];
+        Some(item)
+    }
+}
+
 /// 菜单栏「设置…」被选中时调用的回调；只在主线程上设置和调用。
 type SettingsHandler = Box<dyn Fn() + Send + Sync>;
 
@@ -297,6 +380,7 @@ pub fn add_settings_menu(open: impl Fn() + Send + Sync + 'static) {
     if SETTINGS_HANDLER.set(Box::new(open)).is_err() {
         return;
     }
+    add_edit_menu();
 
     /// 实现 `- (void)wincOpenSettings:(id)sender`：菜单项「设置…」的动作。
     extern "C-unwind" fn open_settings(_this: *mut AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
@@ -312,10 +396,9 @@ pub fn add_settings_menu(open: impl Fn() + Send + Sync + 'static) {
     add_method(delegate, SETTINGS_ACTION, open_settings);
 
     // SAFETY: 用到的 `NSApplication`、`NSMenu`、`NSMenuItem`、`NSString` 是公开 API，只在主线程调用
-    // （AppKit 的线程要求）。指针先判空再使用；取出的 `app`、`main_menu`、`app_item`、`app_menu` 由
-    // AppKit 持有，调用内有效。标题由 `ns_string` 创建并持有到块末尾；`c","` 以 NUL 结尾，
-    // `stringWithUTF8String:` 复制其内容。
-    // 菜单项 `alloc` 后 +1，与 `separatorItem`（自动释放）加入后都由菜单持有，`release` 抵消。
+    // （AppKit 的线程要求）。指针先判空再使用；取出的 `app`、`main_menu`、`app_item`、`app_menu`
+    // 由 AppKit 持有，调用内有效。标题由 `ns_string` 创建并持有到块末尾；`c","` 以 NUL 结尾。菜单项
+    // `alloc` 后 +1，与 `separatorItem`（自动释放）加入后都由菜单持有，`release` 抵消。
     unsafe {
         let selector = sel!(wincOpenSettings:);
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -353,10 +436,9 @@ pub fn add_settings_menu(open: impl Fn() + Send + Sync + 'static) {
         };
         let () = msg_send![item, setTarget: target];
 
-        // 「关于」是第 0 项，其后是分隔线。「设置…」插在分隔线之后（下标 2），并在其后再插一条
-        // 分隔线，结果为：关于 | 分隔线 | 设置… | 分隔线 | `winit` 菜单原有的其余项。
-        // 下标超出项数时 `AppKit` 会抛出异常，因此取项数与 2 中的较小值作为插入下标
-        // （`winit` 的菜单项数不会少到该程度，此处只是兜底）。
+        // 「关于」是第 0 项，其后是分隔线。「设置…」插在分隔线之后（下标 2），其后再插一条分隔线：
+        // 关于 | 分隔线 | 设置… | 分隔线 | `winit` 菜单原有的其余项。下标超出项数时 `AppKit` 会抛出
+        // 异常，因此取项数与 2 中的较小值作为插入下标（仅兜底）。
         let count: isize = msg_send![app_menu, numberOfItems];
         let index = count.min(2);
         let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
@@ -604,7 +686,7 @@ thread_local! {
 /// 暂停（`suspend` 为 `true`）或恢复菜单栏中各菜单项的快捷键。
 ///
 /// 菜单项的快捷键（如「设置…」的 ⌘,、「退出」的 ⌘Q）先于窗口收到按键，不会作为键盘事件送到
-/// 窗口。录制按键时暂停这些快捷键，按键照常送到窗口；恢复时按原样放回。重复暂停或恢复不做任何
+/// 窗口。录制按键时暂停这些快捷键，按键仍然送到窗口；恢复时按原样放回。重复暂停或恢复不做任何
 /// 事。只能在主线程调用。
 pub fn suspend_menu_shortcuts(suspend: bool) {
     SUSPENDED.with_borrow_mut(|saved| {

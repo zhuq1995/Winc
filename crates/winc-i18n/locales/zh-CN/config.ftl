@@ -8,6 +8,16 @@ config-project-read-failed = 无法读取（{ $error }），已忽略
 config-project-invalid-json = 不是有效的 JSON 对象，已忽略
 config-project-unsupported-key = 项目设置仅支持 format 和 files，已忽略 { $key }
 
+## 用户主题（themes/*.json）。
+
+config-custom-theme-invalid-json = 主题文件不是有效的 JSON，已忽略
+config-custom-theme-read-failed = 无法读取（{ $error }），已忽略
+config-custom-theme-invalid-id = 文件名不是有效的 UTF-8，已忽略
+config-custom-theme-built-in-id = 文件名与内置主题的 id 相同，已忽略
+config-custom-theme-root-not-object = 主题文件的顶层应为对象，已忽略
+config-custom-theme-unknown-base = base 中的内置主题「{ $value }」不存在，已忽略
+config-custom-theme-invalid-color = { $name } 应为 #RRGGBB 或 #RGB 格式的颜色，已忽略
+
 ## 运行配置（.winc/run.json）。
 
 config-run-read-failed = 无法读取（{ $error }），已忽略
@@ -35,6 +45,8 @@ config-find-in-files-invalid = { $name } 的值只能是 sidebar 或 dialog，�
 config-tree-sort-order-invalid = { $name } 的值只能是 name 或 modified，已忽略
 config-keymap-invalid = { $name } 的值只能是 idea 或 vscode，已忽略
 config-shortcuts-invalid = { $name } 应为对象，各项的值为按键写法的数组，已忽略
+config-shortcut-unknown-command = keyboard.shortcuts 中的命令「{ $name }」不存在，已忽略
+config-shortcut-invalid-key = keyboard.shortcuts.{ $name } 中的「{ $key }」不是有效的按键写法，已忽略
 config-vim-clipboard-invalid = { $name } 的值只能是 register、yank 或 always，已忽略
 config-vim-handle-keys-invalid = { $name } 应为对象，各项的值只能是 vim 或 app，已忽略
 config-vim-leader-invalid = { $name } 应为一个按键的记法，已忽略

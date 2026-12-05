@@ -1,5 +1,6 @@
 //! 应用内更新（macOS 以外的平台）：以 AppImage 运行时（`appimage`）、由安装包安装时
-//! （`installer`）检查新版本，下载核对后安装；其他安装方式由包管理器更新。
+//! （`installer`）检查新版本，下载核对后安装。其他安装方式（deb、rpm、Arch 包、Windows 便携版）
+//! 同样检查，找到新版本时只提醒，由下载页或包管理器取得（[`Delivery`]）。
 //!
 //! 更新通道和 EdDSA 公钥在构建时由 `WINC_UPDATE_CHANNELS`、`WINC_UPDATE_PUBLIC_KEY` 给出，两者
 //! 都有才启用；应用在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 检查一次。用户选择
@@ -13,8 +14,9 @@ use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use ed25519_dalek::{Signature, VerifyingKey};
+use winc_i18n::t;
 
-use crate::web::{command, fetch};
+use crate::web::{Failure, curl, fetch, wget};
 use crate::winc::UpdateState;
 #[cfg(unix)]
 use appimage as platform;
@@ -30,6 +32,10 @@ const FIRST_CHECK: Duration = Duration::from_secs(5);
 ///
 /// 该值决定了更新提示的最长延迟；按天更新即可满足发布节奏。
 const CHECK_INTERVAL: Duration = Duration::from_secs(86_400);
+/// 等待下一次检查期间查看系统时间的间隔（10 分钟）。
+///
+/// 该值决定电脑从睡眠中恢复后最迟多久补上到期的检查；每次只读一次时钟。
+const CHECK_POLL: Duration = Duration::from_secs(600);
 /// 请求一个通道的 appcast 的等待上限（秒）。
 ///
 /// 超过该时长仍未返回时，该通道按没有回应处理。
@@ -68,14 +74,30 @@ struct Hooks {
     state: Box<dyn Fn(UpdateState) + Send + Sync>,
 }
 
+/// 找到新版本以后怎样取得它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// 由应用下载、核对后安装：AppImage 和 Windows 的安装包。
+    Install,
+    /// 由 pacman 从 Winc 的软件源更新：Arch 包。
+    Pacman,
+    /// 由 Scoop 更新：Scoop 装的 Windows 便携版。
+    Scoop,
+    /// 只提醒，从下载页取得：deb、rpm 和 Windows 便携版。
+    Download,
+}
+
 /// 启用后的更新器。
 struct Updater {
     /// 各通道 appcast 的完整下载地址。
     feeds: Vec<String>,
     /// 核对签名用的公钥。
     key: VerifyingKey,
-    /// 由应用自己更新的安装路径：AppImage 文件，或安装包安装的 `winc.exe`。
-    target: PathBuf,
+    /// 由应用自己更新的安装路径：AppImage 文件，或安装包安装的 `winc.exe`；其他安装方式为
+    /// `None`，只提醒。
+    target: Option<PathBuf>,
+    /// 找到新版本以后怎样取得它。
+    delivery: Delivery,
     hooks: Hooks,
 }
 
@@ -99,9 +121,9 @@ static WORK: Mutex<Work> = Mutex::new(Work {
 /// 进程退出后是否启动新版本：由 [`restart`] 置位，由 [`cancel_restart`] 清除。
 static RELAUNCH: AtomicBool = AtomicBool::new(false);
 
-/// 返回是否启用了应用内更新。
+/// 返回是否启用了更新检查。
 ///
-/// 构建时同时给出了更新通道和公钥、且当前安装由应用自己更新时才启用。
+/// 构建时同时给出了更新通道和公钥时启用；当前安装不由应用自己更新时只提醒（[`Delivery`]）。
 ///
 /// `tick` 在启动后 [`FIRST_CHECK`]、之后每隔 [`CHECK_INTERVAL`] 在后台线程上调用。
 /// 是否调用 [`check`] 由应用按设置决定。
@@ -111,13 +133,21 @@ pub fn start(
     tick: impl Fn() + Send + 'static,
 ) -> bool {
     let feeds = feeds(option_env!("WINC_UPDATE_CHANNELS").unwrap_or_default());
-    let key = option_env!("WINC_UPDATE_PUBLIC_KEY").and_then(public_key);
-    let (Some(key), Some(target)) = (key, platform::locate()) else {
+    let Some(key) = option_env!("WINC_UPDATE_PUBLIC_KEY").and_then(public_key) else {
         return false;
     };
     if feeds.is_empty() {
         return false;
     }
+    let target = platform::locate();
+    let delivery = match &target {
+        Some(_) => Delivery::Install,
+        None if from_pacman() => Delivery::Pacman,
+        None if cfg!(windows) && std::env::current_exe().is_ok_and(|exe| from_scoop(&exe)) => {
+            Delivery::Scoop
+        }
+        None => Delivery::Download,
+    };
     let hooks = Hooks {
         found: Box::new(found),
         state: Box::new(state),
@@ -126,6 +156,7 @@ pub fn start(
         feeds,
         key,
         target,
+        delivery,
         hooks,
     };
     if UPDATER.set(updater).is_err() {
@@ -136,10 +167,49 @@ pub fn start(
         std::thread::sleep(FIRST_CHECK);
         loop {
             tick();
-            std::thread::sleep(CHECK_INTERVAL);
+            // 按系统时间计：线程的休眠不计入电脑睡眠的时间，每天合盖的电脑上休眠 24 小时实际
+            // 历时数天。
+            let checked = std::time::SystemTime::now();
+            while checked
+                .elapsed()
+                .is_ok_and(|passed| passed < CHECK_INTERVAL)
+            {
+                std::thread::sleep(CHECK_POLL);
+            }
         }
     });
     true
+}
+
+/// 找到新版本以后怎样取得它；没有启用更新检查时返回 `None`。
+pub fn delivery() -> Option<Delivery> {
+    UPDATER.get().map(|updater| updater.delivery)
+}
+
+/// 是否由 Arch 的 pacman 安装：程序是 `/usr/bin/winc`，pacman 的本地数据库里有 winc 包。
+#[allow(
+    clippy::disallowed_methods,
+    reason = "只访问本机：程序自身和 pacman 的数据库在本机"
+)]
+fn from_pacman() -> bool {
+    cfg!(unix)
+        && std::env::current_exe().is_ok_and(|exe| exe == Path::new("/usr/bin/winc"))
+        && std::fs::read_dir("/var/lib/pacman/local").is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("winc-"))
+        })
+}
+
+/// 程序 `exe` 是否由 Scoop 安装：Scoop 在所装程序的目录里留下安装记录，新版叫
+/// `scoop-install.json`，旧版叫 `install.json` 和 `manifest.json`。
+#[allow(clippy::disallowed_methods, reason = "只访问本机：程序自身所在的目录")]
+fn from_scoop(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let has = |name: &str| dir.join(name).is_file();
+    has("scoop-install.json") || (has("install.json") && has("manifest.json"))
 }
 
 /// 在后台检查更新。
@@ -147,29 +217,30 @@ pub fn check() {
     let Some(updater) = UPDATER.get() else {
         return;
     };
-    if !begin() {
+    // 已有核对过的更新在等重新启动：不再检查，否则状态退回「发现新版本」，提示随之消失。
+    if work(|w| w.ready.is_some()) || !begin() {
         return;
     }
     report(UpdateState::Checking);
     std::thread::spawn(move || {
-        // 外层 `None` 表示各通道都没有回应；内层 `None` 表示没有更新的版本。
+        // `Err` 是各通道都失败的原因；`Ok(None)` 表示没有更新的版本。
         let newer = race(&updater.feeds, &updater.key).map(|xml| {
             newest(&xml, std::env::consts::ARCH)
                 .filter(|item| newer(&item.version, winc_version::VERSION))
         });
         work(|w| {
             w.busy = false;
-            if let Some(found) = &newer {
+            if let Ok(found) = &newer {
                 w.item.clone_from(found);
             }
         });
         match newer {
-            None => report(UpdateState::Failed),
-            Some(None) => {
+            Err(failure) => report(UpdateState::Failed(Some(failure))),
+            Ok(None) => {
                 (updater.hooks.found)(None);
                 report(UpdateState::Latest);
             }
-            Some(Some(item)) => {
+            Ok(Some(item)) => {
                 (updater.hooks.found)(Some(item.version.clone()));
                 report(UpdateState::Found(item.version));
             }
@@ -179,15 +250,20 @@ pub fn check() {
 
 /// 在后台下载上次检查找到的更新包，核对后准备安装。
 ///
-/// 成功后状态为 [`UpdateState::Ready`]。没有找到过更新包、已有检查或下载在进行时不执行任何操作。
+/// 成功后状态为 [`UpdateState::Ready`]。没有找到过更新包、已有检查或下载在进行、当前安装不由
+/// 应用自己更新时不执行任何操作。
 pub fn install() {
     let Some(updater) = UPDATER.get() else {
+        return;
+    };
+    let Some(target) = &updater.target else {
         return;
     };
     let Some(item) = work(|w| w.item.clone()) else {
         return;
     };
-    if !begin() {
+    // 已经准备好的更新不重新下载：退出时运行的是那份核对过的文件。
+    if work(|w| w.ready.is_some()) || !begin() {
         return;
     }
     report(UpdateState::Downloading(item.version.clone(), 0));
@@ -199,7 +275,7 @@ pub fn install() {
                 report(UpdateState::Downloading(item.version.clone(), percent));
             }
         };
-        let result = platform::prepare(&item, &updater.target, &updater.key, &progress);
+        let result = platform::prepare(&item, target, &updater.key, &progress);
         work(|w| {
             w.busy = false;
             if let Ok(program) = &result {
@@ -227,11 +303,14 @@ pub fn cancel_restart() {
 }
 
 /// 事件循环结束、进程退出前调用：把准备好的更新交给 `platform::after_exit`。
-/// 该函数在要求过重新启动时于本进程结束后启动新版本。
-pub fn after_exit() {
-    if let Some(program) = work(|w| w.ready.take()) {
-        platform::after_exit(&program, RELAUNCH.load(Ordering::Relaxed));
-    }
+/// 该函数在要求过重新启动时于本进程结束后启动新版本；返回是否会启动新版本。
+pub fn after_exit() -> bool {
+    let Some(program) = work(|w| w.ready.take()) else {
+        return false;
+    };
+    let relaunch = RELAUNCH.load(Ordering::Relaxed);
+    platform::after_exit(&program, relaunch);
+    relaunch
 }
 
 /// 调用应用注册的回调，通知更新状态的变化。
@@ -296,21 +375,32 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 
 /// 并发请求各通道的 appcast，返回最先取到的、签名核对通过的内容中签名覆盖的部分。
 ///
-/// 内容须以 `<rss>` 为根元素；所有通道都失败时返回 `None`。
-fn race(feeds: &[String], key: &VerifyingKey) -> Option<String> {
+/// 内容须以 `<rss>` 为根元素；所有通道都失败时返回最先失败的原因。
+fn race(feeds: &[String], key: &VerifyingKey) -> Result<String, Failure> {
     let (tx, rx) = mpsc::channel();
     for feed in feeds {
         let (tx, feed, key) = (tx.clone(), feed.clone(), *key);
         std::thread::spawn(move || {
-            let body = fetch(&feed, FEED_TIMEOUT, None)
-                .and_then(|bytes| signed_part(&bytes, &key).map(<[u8]>::to_vec))
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .filter(|text| text.contains("<rss") && text.contains("</rss>"));
+            let body = fetch(&feed, FEED_TIMEOUT, None).and_then(|bytes| {
+                (signed_part(&bytes, &key).map(<[u8]>::to_vec))
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .filter(|text| text.contains("<rss") && text.contains("</rss>"))
+                    .ok_or(Failure::Invalid)
+            });
             let _ = tx.send(body);
         });
     }
     drop(tx);
-    rx.iter().flatten().next()
+    let mut first = None;
+    for body in rx {
+        match body {
+            Ok(text) => return Ok(text),
+            Err(failure) => {
+                first.get_or_insert(failure);
+            }
+        }
+    }
+    Err(first.unwrap_or(Failure::Invalid))
 }
 
 /// appcast 末尾 Sparkle 格式的签名注释所签的内容。
@@ -344,10 +434,12 @@ pub fn signed_part<'a>(feed: &'a [u8], key: &VerifyingKey) -> Option<&'a [u8]> {
 ///
 /// # Errors
 ///
-/// 命令无法运行时返回错误信息；下载失败时返回命令的错误输出或退出状态。
+/// 命令无法运行或下载失败时返回给用户看的原因。
 fn download(url: &str, path: &Path, length: u64, progress: &dyn Fn(u8)) -> Result<(), String> {
     let timeout = DOWNLOAD_TIMEOUT.to_string();
-    let curl = command("curl")
+    let mut curl = curl();
+    let proxied = winc_editor::proxy::configured(&curl);
+    let curl = curl
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--max-time", &timeout, "--output"])
         .arg(path)
@@ -356,28 +448,29 @@ fn download(url: &str, path: &Path, length: u64, progress: &dyn Fn(u8)) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn();
-    let child = match curl {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => command("wget")
-            .args(["--quiet", "--timeout", &timeout, "--output-document"])
-            .arg(path)
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl、wget 都无法运行：{e}"))?,
-        result => result.map_err(|e| format!("无法运行 curl：{e}"))?,
+    let (child, wget) = match curl {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let child = wget()
+                .args(["--quiet", "--timeout", &timeout, "--output-document"])
+                .arg(path)
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| t!("settings-updates-error-tool", error = e.to_string()))?;
+            (child, true)
+        }
+        result => {
+            let failed = |e: io::Error| t!("settings-updates-error-tool", error = e.to_string());
+            (result.map_err(failed)?, false)
+        }
     };
     let output = watch(child, path, length, progress).map_err(|e| e.to_string())?;
     if output.status.success() {
         return Ok(());
     }
-    let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if message.is_empty() {
-        format!("下载失败（{}）", output.status)
-    } else {
-        message
-    })
+    Err(crate::web::failure(&output, wget, proxied).message())
 }
 
 /// 等下载命令 `child` 结束，期间按 `path` 的大小报告进度（见 [`download`]），返回命令的输出。
@@ -413,14 +506,24 @@ pub(crate) fn percent(done: u64, length: u64) -> u8 {
 /// 长度或签名不符时返回错误信息。
 fn verify(item: &Item, bytes: &[u8], key: &VerifyingKey) -> Result<(), String> {
     if bytes.len() as u64 != item.length {
-        return Err(format!(
-            "大小不对：应为 {} 字节，下载到 {} 字节",
-            item.length,
-            bytes.len()
+        return Err(t!(
+            "settings-updates-error-size",
+            expected = item.length as usize,
+            actual = bytes.len()
         ));
     }
     key.verify_strict(bytes, &Signature::from_bytes(&item.signature))
-        .map_err(|_| "签名不对".to_owned())
+        .map_err(|_| t!("settings-updates-error-signature").to_owned())
+}
+
+/// 无法写入更新包存放的目录 `dir` 时给用户看的原因。
+fn cannot_write(dir: &Path, error: &io::Error) -> String {
+    let path = dir.display().to_string();
+    t!(
+        "settings-updates-error-write",
+        path = path,
+        error = error.to_string()
+    )
 }
 
 /// 返回 appcast 中本机架构 `arch`（如 `x86_64`）上版本号最大的一项。
@@ -469,6 +572,12 @@ fn newest_for_installer(xml: &str, arch: &str, installer: Option<&str>) -> Optio
 /// 判断 `version` 是否比 `current` 新，比较包含 `SemVer` 预发布优先级。
 pub fn newer(version: &str, current: &str) -> bool {
     winc_config::compare_versions(version, current).is_gt()
+}
+
+/// 是否由安装程序装在当前用户之下（NSIS 安装包）；MSI 装在全机之下，便携版没有安装。
+#[cfg(windows)]
+pub(crate) fn installed_per_user() -> bool {
+    matches!(installer::current_kind(), Some(installer::Kind::Nsis))
 }
 
 #[cfg(unix)]

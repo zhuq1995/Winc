@@ -3,10 +3,11 @@
 use super::*;
 
 /// 改动行 `row` 名字过渡状态的键（见 [`CommitName`]）；组标题行没有名字，不会用到。
-pub(super) fn name_key(status: &Status, row: &CommitRow) -> CommitName {
-    match row {
+pub(super) fn name_key(status: &Status, rows: &CommitRows, row: usize) -> CommitName {
+    match &rows[row] {
         CommitRow::Dir { group, dir, .. } => CommitName::Dir(*group, dir.clone()),
         CommitRow::File { index, .. } => CommitName::File(
+            rows.group_of(row),
             status
                 .entries
                 .get(*index)
@@ -32,7 +33,7 @@ pub(super) fn full_parts(text: &RowText) -> Vec<Cow<'_, str>> {
 pub(super) fn row_top(app: &App, rows: &CommitRows, row: usize, list: Rect) -> f32 {
     match app.commit_sticky(rows).iter().find(|s| s.row == row) {
         Some(s) => s.rect.y,
-        None => list.y + row as f32 * COMMIT_ROW - app.commit_block_scroll(),
+        None => list.y + row as f32 * COMMIT_ROW - drawn_scroll(app.commit_block_scroll()),
     }
 }
 
@@ -42,15 +43,15 @@ pub(super) fn dir_label_width(app: &App, frame: &mut Frame<'_>, label: &str) -> 
     let parts = label.split('/').count() as f32;
     let names: f32 = label
         .split('/')
-        .map(|part| frame.measure(FontKind::Ui, size, part))
+        .map(|part| frame.measure(Font::ui(size), part))
         .sum();
-    let slash = frame.measure(FontKind::Ui, size, "/") + 2.0 * CHAIN_GAP;
+    let slash = frame.measure(Font::ui(size), "/") + 2.0 * CHAIN_GAP;
     names + (parts - 1.0) * slash
 }
 
 /// 目录行名字的各部分：并起来的几级目录各是一部分；放不下 `room`（逻辑像素）时折叠中间的各级
 /// （见 [`fold_chain`]），折掉的几级换成一个 `CHAIN_FOLD`，目录名不会被截成半个。
-pub(super) fn dir_parts<'a>(
+pub(in crate::view::git) fn dir_parts<'a>(
     app: &App,
     frame: &mut Frame<'_>,
     label: &'a str,
@@ -62,10 +63,10 @@ pub(super) fn dir_parts<'a>(
     };
     let size = app.fonts.ui;
     let widths: Vec<f32> = (names.iter())
-        .map(|name| frame.measure(FontKind::Ui, size, name))
+        .map(|name| frame.measure(Font::ui(size), name))
         .collect();
-    let step = frame.measure(FontKind::Ui, size, "/") + 2.0 * CHAIN_GAP;
-    let fold = frame.measure(FontKind::Ui, size, CHAIN_FOLD);
+    let step = frame.measure(Font::ui(size), "/") + 2.0 * CHAIN_GAP;
+    let fold = frame.measure(Font::ui(size), CHAIN_FOLD);
     let (parts, _) = fold_chain(&widths, step, fold, names.len() - 1, room);
     (parts.into_iter())
         .map(|part| Cow::Borrowed(part.map_or(CHAIN_FOLD, |i| names[i])))
@@ -83,10 +84,10 @@ pub(super) fn draw_dir_parts<S: AsRef<str>>(
     alpha: impl Fn(usize) -> f32,
     clip: Rect,
 ) -> f32 {
-    let p = app.palette;
+    let p = &*app.palette;
     let size = app.fonts.ui;
     let separator = p.text.alpha(p.text.a * CHAIN_SEPARATOR);
-    let slash = frame.measure(FontKind::Ui, size, "/");
+    let slash = frame.measure(Font::ui(size), "/");
     let mut x = x;
     for (k, part) in parts.iter().enumerate() {
         let part = part.as_ref();
@@ -107,7 +108,7 @@ pub(super) fn draw_dir_parts<S: AsRef<str>>(
         x = if a > 0.0 {
             ui_text(frame, app, x, band, part, color.alpha(color.a * a), clip)
         } else {
-            x + frame.measure(FontKind::Ui, size, part)
+            x + frame.measure(Font::ui(size), part)
         };
     }
     x
@@ -118,7 +119,7 @@ pub(super) fn draw_dir_parts<S: AsRef<str>>(
 /// 和文件树一样，文件名不截短：放不下 `room`（逻辑像素）时画到 `room` 为止，在截断处淡出。目录
 /// 只用文件名剩下的地方，从前面按级去掉，留下离文件最近的几级（`…/app/git`）：分辨同名文件靠的
 /// 就是它们。
-pub(super) fn file_parts<'a>(
+pub(in crate::view::git) fn file_parts<'a>(
     app: &App,
     frame: &mut Frame<'_>,
     (name, dir): (&'a str, Option<&'a str>),
@@ -128,7 +129,7 @@ pub(super) fn file_parts<'a>(
     if let Some(dir) = dir {
         let dir = match room {
             Some(room) => {
-                let used = frame.measure(FontKind::Ui, app.fonts.ui, name) + DIR_GAP;
+                let used = frame.measure(Font::ui(app.fonts.ui), name) + DIR_GAP;
                 nearest_dirs(frame, dir, app.fonts.ui_small, room - used)
             }
             None => Cow::Borrowed(dir),
@@ -146,14 +147,14 @@ pub(super) fn nearest_dirs<'a>(
     size: f32,
     room: f32,
 ) -> Cow<'a, str> {
-    if frame.measure(FontKind::Ui, size, dir) <= room {
+    if frame.measure(Font::ui(size), dir) <= room {
         return Cow::Borrowed(dir);
     }
     let mut rest = dir;
     while let Some((_, tail)) = rest.split_once('/') {
         rest = tail;
         let shown = format!("{CHAIN_FOLD}/{rest}");
-        if frame.measure(FontKind::Ui, size, &shown) <= room || !rest.contains('/') {
+        if frame.measure(Font::ui(size), &shown) <= room || !rest.contains('/') {
             return Cow::Owned(shown);
         }
     }
@@ -170,7 +171,7 @@ pub(super) fn draw_file_parts<S: AsRef<str>>(
     (color, alpha): (Color, impl Fn(usize) -> f32),
     clip: Rect,
 ) -> f32 {
-    let p = app.palette;
+    let p = &*app.palette;
     let mut x = x;
     for (k, part) in parts.iter().enumerate() {
         let (size, ink, start) = if k == 0 {
@@ -183,14 +184,14 @@ pub(super) fn draw_file_parts<S: AsRef<str>>(
         x = match (k, a > 0.0) {
             (0, true) => ui_text(frame, app, start, band, part.as_ref(), ink, clip),
             (_, true) => ui_text_small(frame, app, start, band, part.as_ref(), ink, clip),
-            (_, false) => start + frame.measure(FontKind::Ui, size, part.as_ref()),
+            (_, false) => start + frame.measure(Font::ui(size), part.as_ref()),
         };
     }
     x
 }
 
 /// 改动行名字各部分 `parts` 画出来的宽度（逻辑像素）；`folder` 为真时是目录行。
-pub(super) fn parts_width<S: AsRef<str>>(
+pub(in crate::view::git) fn parts_width<S: AsRef<str>>(
     app: &App,
     frame: &mut Frame<'_>,
     parts: &[S],
@@ -203,10 +204,10 @@ pub(super) fn parts_width<S: AsRef<str>>(
         } else {
             app.fonts.ui_small
         };
-        frame.measure(FontKind::Ui, size, part)
+        frame.measure(Font::ui(size), part)
     };
     let gap = if folder {
-        frame.measure(FontKind::Ui, size, "/") + 2.0 * CHAIN_GAP
+        frame.measure(Font::ui(size), "/") + 2.0 * CHAIN_GAP
     } else {
         DIR_GAP
     };
@@ -231,7 +232,7 @@ pub(super) fn crossfade(view: &LabelView) -> (f32, f32) {
 
 /// 画改动行名字过渡中的一帧：旧内容淡出、新内容 `parts` 同时淡入（见 [`crossfade`]），相同的
 /// 前缀只由新内容画一次。返回新内容末尾的 x 坐标（逻辑像素）。
-pub(super) fn draw_name<S: AsRef<str>>(
+pub(in crate::view::git) fn draw_name<S: AsRef<str>>(
     app: &App,
     frame: &mut Frame<'_>,
     (x, band, folder, color): (f32, Rect, bool, Color),

@@ -2,11 +2,27 @@
 
 use super::*;
 use crate::app::ScrollTarget;
-use crate::app::git::Compare;
+use crate::app::git::DiffKind;
+use crate::layout::drawn_scroll;
+
+/// 改动列表中鼠标停着的那一行写全名时的溢出信息。
+///
+/// 名字放不下时写全名，隐藏行尾的按钮、状态字母和增删行数；超出侧栏的部分绘制在编辑区之上。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CommitOverflow {
+    /// 列表里的第几行（[`App::commit_rows`] 的下标）。
+    pub row: usize,
+    /// 计算溢出时的仓库状态和列表布局版本。
+    pub version: (u64, u64),
+    /// 这一行的上沿（逻辑像素；固定在顶部的行用固定的位置）。
+    pub y: f32,
+    /// 伸出侧栏的那一段；全名在侧栏里写得下（只是要让开状态字母）时为 `None`。
+    pub spill: Option<Rect>,
+}
 
 impl CommitRows {
     /// 返回文件在首选组中的可见行，该组不可见时取第一行。
-    pub(crate) fn file_row(&self, index: usize, preferred: Option<CommitGroup>) -> Option<usize> {
+    fn file_row(&self, index: usize, preferred: Option<CommitGroup>) -> Option<usize> {
         let rows = self.file_rows.get(index)?;
         preferred
             .and_then(|group| rows[group.index()])
@@ -28,16 +44,17 @@ impl App {
         )
     }
 
-    /// 返回窗口纵坐标 `y` 处与状态下标 `index` 对应的文件行。
-    pub(crate) fn commit_file_row_at(&self, y: f32, index: usize) -> Option<usize> {
-        let list = self.commit_parts().list;
-        if y < list.y || y >= list.bottom() || self.current_section_folded() {
-            return None;
-        }
-        let offset = y - list.y + self.commit_block_scroll().round();
-        let row = (offset >= 0.0).then(|| (offset / COMMIT_ROW) as usize)?;
-        matches!(self.commit_rows().get(row), Some(CommitRow::File { index: i, .. }) if *i == index)
-            .then_some(row)
+    /// 返回改动列表缓存所用的仓库状态和布局版本。
+    pub(crate) fn commit_rows_version(&self) -> (u64, u64) {
+        (self.git.generation, self.git.commit.layout)
+    }
+
+    /// 返回当前列表的溢出区域，列表重新排列后须重新计算。
+    pub(crate) fn active_commit_overflow(&self) -> Option<CommitOverflow> {
+        self.git
+            .commit
+            .overflow
+            .filter(|o| o.version == self.commit_rows_version())
     }
 
     /// 状态里第 `i` 个文件；状态里没有这一项时为 `None`。
@@ -52,8 +69,13 @@ impl App {
         let Some(entry) = self.commit_entry(i).cloned() else {
             return;
         };
-        let on = !self.git.commit.checked(&entry);
-        if self.commit_multi_selected() && self.commit_row_selected(&entry.path, None) {
+        // 勾选式下只提交一部分的文件算勾上，再点取消；暂存区视图中再点是暂存其余的改动。
+        let on = if self.git.commit.staging() {
+            self.git.commit.file_state(&entry) != Some(true)
+        } else {
+            !self.git.commit.checked(&entry)
+        };
+        if self.commit_multi_selected() && self.commit_is_selected(&entry.path) {
             let paths = self.commit_selection();
             self.set_commit_checked(&paths, on);
         } else {
@@ -61,50 +83,121 @@ impl App {
         }
     }
 
-    /// 只选中 `path`（清掉多选），按 `compare` 在预览标签里打开它的差异；列表滚到让它露出来。
-    ///
-    /// 浏览历史提交的文件时（`commit.browse`），在该提交的差异标签中打开这个文件。
-    pub(in crate::app::git) fn select_commit_file(&mut self, path: PathBuf, compare: Compare) {
-        let group = self.git.status.as_ref().and_then(|status| {
-            CommitGroup::ALL.into_iter().find(|&group| {
-                self.commit_compare(Some(group)) == compare
-                    && status
-                        .entries
-                        .iter()
-                        .any(|e| e.path == path && group.holds(e, self.git.commit.staging()))
-            })
-        });
-        self.select_commit_row(path, group, compare);
-    }
-
-    pub(super) fn select_commit_row_file(&mut self, path: PathBuf, group: Option<CommitGroup>) {
-        self.select_commit_row(path, group, self.commit_compare(group));
-    }
-
-    fn select_commit_row(&mut self, path: PathBuf, group: Option<CommitGroup>, compare: Compare) {
-        self.git.commit.select_only(path.clone());
-        self.set_commit_current(path.clone(), group, true);
+    /// 只选中 `path`（清掉多选），在预览标签里打开它的差异；列表滚到让它露出来。
+    pub(in crate::app::git) fn select_commit_file(&mut self, path: PathBuf) {
+        self.git.commit.other_selected = None;
+        let group = self.commit_preferred_group(&path);
+        self.git.commit.cursor = group.map(|g| (path.clone(), g));
+        self.git.commit.marked.clear();
+        self.git.commit.anchor = Some(path.clone());
+        self.git.commit.selected = Some(path.clone());
         self.reveal_commit_selection();
-        if self.git.commit.browse {
-            let index = (self.git.status.as_ref())
-                .and_then(|status| status.entries.iter().position(|e| e.path == path));
-            if let Some(index) = index {
-                self.open_log_diff_file(index);
-            }
-            return;
-        }
-        self.preview_changes(&path, compare);
+        self.git_preview_changes(&path);
     }
 
-    /// 浏览历史提交的文件时点击了第 `i` 个文件：选中它，并在差异标签中打开。
-    pub(super) fn browse_commit_file(&mut self, i: usize) {
-        let Some(path) = self.commit_entry(i).map(|e| e.path.clone()) else {
-            return;
+    /// 返回窗口纵坐标 `y` 处与状态下标 `index` 对应的文件行。
+    pub(crate) fn commit_file_row_at(&self, y: f32, index: usize) -> Option<usize> {
+        let list = self.commit_parts().list;
+        if y < list.y || y >= list.bottom() || self.current_section_folded() {
+            return None;
+        }
+        let offset = y - list.y + drawn_scroll(self.commit_block_scroll());
+        let row = (offset >= 0.0).then(|| (offset / COMMIT_ROW) as usize)?;
+        matches!(self.commit_rows().get(row), Some(CommitRow::File { index: i, .. }) if *i == index)
+            .then_some(row)
+    }
+
+    /// 记录文件选中的组，列表重新排列后仍按组查找。
+    pub(in crate::app) fn set_commit_cursor(&mut self, path: &Path, row: Option<usize>) {
+        self.git.commit.cursor = row
+            .and_then(|row| self.commit_rows().group_of(row))
+            .map(|group| (path.to_path_buf(), group));
+    }
+
+    /// 文件 `path` 显示为选中时所在的组：当前行是它时取当前行的组，否则取选区里记下的组。
+    fn commit_preferred_group(&self, path: &Path) -> Option<CommitGroup> {
+        let commit = &self.git.commit;
+        commit
+            .cursor
+            .as_ref()
+            .filter(|(p, _)| p == path)
+            .map(|&(_, group)| group)
+            .or_else(|| commit.marked.get(path).copied().flatten())
+    }
+
+    /// 判断文件是否在这一行显示为选中。
+    pub(crate) fn commit_file_row_selected(
+        &self,
+        rows: &CommitRows,
+        row: usize,
+        index: usize,
+        entry: &Entry,
+    ) -> bool {
+        self.commit_is_selected(&entry.path)
+            && rows.file_row(index, self.commit_preferred_group(&entry.path)) == Some(row)
+    }
+
+    /// 判断多选中的文件是否属于这一目录的选区，收起的文件也计入。
+    pub(crate) fn commit_dir_member_selected(
+        &self,
+        rows: &CommitRows,
+        group: CommitGroup,
+        index: usize,
+        entry: &Entry,
+    ) -> bool {
+        if !self.commit_is_selected(&entry.path) {
+            return false;
+        }
+        let preferred = self.commit_preferred_group(&entry.path);
+        let staging = self.git.commit.staging();
+        let selected = rows
+            .file_row(index, preferred)
+            .and_then(|r| rows.group_of(r))
+            .or_else(|| preferred.filter(|g| g.holds(entry, staging)))
+            .or_else(|| {
+                CommitGroup::ALL
+                    .into_iter()
+                    .find(|g| g.holds(entry, staging))
+            });
+        selected == Some(group)
+    }
+
+    /// 预览文件 `path` 时比较哪两份内容。
+    ///
+    /// 暂存区视图中按选中的一行所在的组：「暂存的更改」比较上次提交与暂存区，「更改」比较暂存区
+    /// 与工作区。同一个文件有两行时优先使用选中的组，其次取第一行。两行都收起时按文件的状态
+    /// 判断。勾选式和有冲突的文件比较上次提交与工作区。
+    pub(in crate::app::git) fn commit_diff_kind(&self, path: &Path) -> DiffKind {
+        let Some(status) = self
+            .git
+            .status
+            .as_ref()
+            .filter(|_| self.git.commit.staging())
+        else {
+            return DiffKind::Whole;
         };
-        self.focus = Focus::CommitList;
-        self.diff.land = None;
-        let compare = self.commit_compare_for(&path);
-        self.select_commit_file(path, compare);
+        let Some((index, entry)) = status
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.path == path)
+        else {
+            return DiffKind::Whole;
+        };
+        let rows = self.commit_rows();
+        let group = rows
+            .file_row(index, self.commit_preferred_group(path))
+            .and_then(|r| rows.group_of(r));
+        let group = group.unwrap_or(match entry.unstaged {
+            None if entry.staged.is_some() => CommitGroup::Staged,
+            _ => CommitGroup::Changes,
+        });
+        match group {
+            _ if entry.conflicted() => DiffKind::Whole,
+            CommitGroup::Staged => DiffKind::Staged,
+            CommitGroup::Changes => DiffKind::Unstaged,
+            CommitGroup::Conflicts | CommitGroup::Untracked => DiffKind::Whole,
+        }
     }
 
     /// 列表里看得见的文件，按显示顺序。
@@ -123,39 +216,35 @@ impl App {
 
     /// 选中的各个文件，按显示顺序；没有选中时为空。
     pub(crate) fn commit_selection(&self) -> Vec<PathBuf> {
-        self.commit_selected_paths(None)
-    }
-
-    /// 变更动作按发生操作的组取选区，文件操作按路径去重。
-    pub(in crate::app) fn commit_selected_paths(&self, only: Option<CommitGroup>) -> Vec<PathBuf> {
-        let Some(status) = self.git.status.as_ref() else {
-            return Vec::new();
-        };
-        let rows = self.commit_rows();
+        let files = self.commit_files();
+        if self.git.commit.marked.is_empty() {
+            let selected = self.git.commit.selected.as_ref();
+            let listed = files.iter().any(|p| Some(p) == selected);
+            return selected.filter(|_| listed).cloned().into_iter().collect();
+        }
+        let mut selection: Vec<PathBuf> = files
+            .into_iter()
+            .filter(|p| self.git.commit.marked.contains_key(p))
+            .collect();
+        // 暂存区视图中只暂存了一部分的文件有两行，在选区中只算一个。
         let mut seen = HashSet::new();
-        let selected = |path: &Path, group: Option<CommitGroup>| {
-            only.is_none_or(|only| group == Some(only)) && self.commit_row_selected(path, group)
-        };
-        let mut paths = Vec::new();
-        for (row, item) in rows.iter().enumerate() {
-            if let CommitRow::File { index, .. } = item {
-                let path = &status.entries[*index].path;
-                if selected(path, rows.group_of(row)) && seen.insert(path) {
-                    paths.push(path.clone());
-                }
-            }
+        selection.retain(|path| seen.insert(path.clone()));
+        // 收起的目录里选中的文件（⌘、⇧ 单击目录选上的）排在后面，按状态里的顺序。
+        if selection.len() < self.git.commit.marked.len()
+            && let Some(status) = self.git.status.as_ref()
+        {
+            let shown: HashSet<&PathBuf> = selection.iter().collect();
+            let hidden: Vec<PathBuf> = status
+                .entries
+                .iter()
+                .filter(|e| {
+                    self.git.commit.marked.contains_key(&e.path) && !shown.contains(&e.path)
+                })
+                .map(|e| e.path.clone())
+                .collect();
+            selection.extend(hidden);
         }
-        if self.commit_marked_count() > 0 || only.is_some() {
-            for e in &status.entries {
-                if CommitGroup::ALL.into_iter().any(|group| {
-                    group.holds(e, self.git.commit.staging()) && selected(&e.path, Some(group))
-                }) && seen.insert(&e.path)
-                {
-                    paths.push(e.path.clone());
-                }
-            }
-        }
-        paths
+        selection
     }
 
     /// 第 `row` 行（目录）下面的各个文件，收起的子目录里的也算；不是目录时为空。
@@ -173,139 +262,117 @@ impl App {
     }
 
     /// 只选中 `files`（不打开预览），第一个成为当前行和扩展选区的起点。
-    pub(crate) fn select_commit_files(&mut self, files: Vec<PathBuf>, group: Option<CommitGroup>) {
+    pub(crate) fn select_commit_files(&mut self, files: Vec<PathBuf>) {
+        let first = files.first().cloned();
+        self.git.commit.marked = files.into_iter().map(|path| (path, None)).collect();
+        self.git.commit.cursor = None;
+        self.git.commit.selected = first.clone();
+        self.git.commit.anchor = first;
+    }
+
+    /// ⌘ 单击第 `row` 行（目录）：它下面的文件都已选中时一起移出选区，否则一起加入，第一个
+    /// 成为当前行和扩展选区的起点。
+    pub(super) fn toggle_commit_dir_selected(&mut self, row: usize) {
+        let files = self.commit_dir_files(row);
         let Some(first) = files.first().cloned() else {
             return;
         };
-        self.git.commit.marked.clear();
-        let group = self.commit_selection_group(group);
-        self.git
-            .commit
-            .marked
-            .insert(group, files.into_iter().collect());
-        self.set_commit_current(first, group, true);
-    }
-
-    fn commit_selection_group(&self, group: Option<CommitGroup>) -> Option<CommitGroup> {
-        group.filter(|_| self.git.commit.staging())
-    }
-
-    pub(in crate::app) fn set_commit_current(
-        &mut self,
-        path: PathBuf,
-        group: Option<CommitGroup>,
-        anchor: bool,
-    ) {
-        let group = self.commit_selection_group(group);
-        if anchor {
-            self.git.commit.anchor = Some((group, path.clone()));
-        }
-        self.git.commit.selected_group = group;
-        self.git.commit.selected = Some(path);
-    }
-
-    /// 切换目录中的各行，包括收起的子目录。
-    pub(super) fn toggle_commit_dir_selected(&mut self, row: usize) {
         let group = self.commit_rows().group_of(row);
-        self.toggle_commit_members(self.commit_dir_files(row), group);
-    }
-
-    /// 多选时选中的行数。
-    pub(crate) fn commit_marked_count(&self) -> usize {
-        self.git.commit.marked.values().map(HashSet::len).sum()
-    }
-
-    /// 同一路径只有它所在的选中组显示选中色。
-    pub(crate) fn commit_row_selected(&self, path: &Path, group: Option<CommitGroup>) -> bool {
-        let commit = &self.git.commit;
-        let group = self.commit_selection_group(group);
-        if commit.marked.is_empty() {
-            return commit.selected.as_deref() == Some(path) && commit.selected_group == group;
+        self.begin_commit_multi_selection();
+        let commit = &mut self.git.commit;
+        if files.iter().all(|f| commit.marked.contains_key(f)) {
+            for file in &files {
+                commit.marked.remove(file);
+            }
+            self.git.commit.selected = self.commit_selection().first().cloned();
+            self.git.commit.anchor = self.git.commit.selected.clone();
+        } else {
+            commit
+                .marked
+                .extend(files.into_iter().map(|path| (path, group)));
+            commit.selected = Some(first.clone());
+            commit.anchor = Some(first);
         }
-        commit
-            .marked
-            .get(&group)
-            .is_some_and(|paths| paths.contains(path))
+        self.git.commit.cursor = None;
+    }
+
+    /// 多选时选中了几个文件；没有多选时为 0。
+    pub(crate) fn commit_marked_count(&self) -> usize {
+        self.git.commit.marked.len()
+    }
+
+    /// 文件 `path` 是否选中。
+    pub(crate) fn commit_is_selected(&self, path: &Path) -> bool {
+        if self.git.commit.marked.is_empty() {
+            return self.git.commit.selected.as_deref() == Some(path);
+        }
+        self.git.commit.marked.contains_key(path)
     }
 
     /// 是否选中了不止一个文件（还在改动里的，收起的目录里的也算）。
+    ///
+    /// 和 `commit_selection().len() > 1` 一样，但不排序、不克隆路径：绘制时每帧都要问。
     pub(crate) fn commit_multi_selected(&self) -> bool {
         let Some(status) = self.git.status.as_ref() else {
             return false;
         };
-        self.commit_marked_count() > 1
+        self.git.commit.marked.len() > 1
             && status
                 .entries
                 .iter()
-                .filter(|e| {
-                    self.git.commit.marked.iter().any(|(group, paths)| {
-                        paths.contains(&e.path) && group.is_none_or(|g| g.holds(e, true))
-                    })
-                })
+                .filter(|e| self.git.commit.marked.contains_key(&e.path))
                 .nth(1)
                 .is_some()
     }
 
-    pub(super) fn toggle_commit_members(
-        &mut self,
-        files: Vec<PathBuf>,
-        group: Option<CommitGroup>,
-    ) {
-        let Some(first) = files.first().cloned() else {
-            return;
-        };
-        let group = self.commit_selection_group(group);
-        let commit = &mut self.git.commit;
-        if commit.marked.is_empty()
-            && let Some(current) = commit.selected.clone()
-        {
-            commit
-                .marked
-                .entry(commit.selected_group)
-                .or_default()
-                .insert(current);
+    /// 文件 `path` 显示为选中的那一行；不在选区里或看不见时为 `None`。
+    fn commit_selected_row(&self, path: &Path) -> Option<usize> {
+        if !self.commit_is_selected(path) {
+            return None;
         }
-        let marked = commit.marked.entry(group).or_default();
-        if files.iter().all(|p| marked.contains(p)) {
-            for file in &files {
-                marked.remove(file);
-            }
-            commit.marked.retain(|_, paths| !paths.is_empty());
-            let rows = self.commit_rows();
-            let current = rows.iter().enumerate().find_map(|(row, item)| {
-                let CommitRow::File { index, .. } = item else {
-                    return None;
-                };
-                let path = &self.commit_entry(*index)?.path;
-                let group = rows.group_of(row);
-                self.commit_row_selected(path, group)
-                    .then(|| (path.clone(), group))
-            });
-            if let Some((path, group)) = current.filter(|_| self.commit_marked_count() > 0) {
-                self.set_commit_current(path, group, true);
-            } else if let Some((group, path)) =
-                self.git.commit.marked.iter().find_map(|(group, paths)| {
-                    paths.iter().min().map(|path| (*group, path.clone()))
-                })
-            {
-                self.set_commit_current(path, group, true);
-            } else {
-                self.git.commit.clear_selection();
-            }
-        } else {
-            marked.extend(files);
-            self.set_commit_current(first, group, true);
+        let index = (self.git.status.as_ref()?.entries.iter()).position(|e| e.path == path)?;
+        self.commit_rows()
+            .file_row(index, self.commit_preferred_group(path))
+    }
+
+    /// 开始多选：原来只选中一个文件时，先把它连同所在的组放进选区。
+    fn begin_commit_multi_selection(&mut self) {
+        if self.git.commit.marked.is_empty()
+            && let Some(current) = self.git.commit.selected.clone()
+        {
+            let group = self.commit_preferred_group(&current);
+            self.git.commit.marked.insert(current, group);
         }
     }
 
-    /// 选中从扩展选区的起点到给定文件行之间的各行。
-    pub(super) fn select_commit_range(&mut self, index: usize, group: Option<CommitGroup>) {
-        let rows = self.commit_rows();
-        let row = rows.iter().enumerate().position(|(r, item)| {
-            matches!(item, CommitRow::File { index: i, .. } if *i == index)
-                && group.is_none_or(|group| rows.group_of(r) == Some(group))
-        });
-        if let Some(row) = row {
+    /// 把 `path` 加入或移出选区（⌘ 单击），记下点击的文件所在的组。
+    ///
+    /// 部分暂存的文件有两行：点的不是显示为选中的那一行时，选中移到点的这一行，不移出选区。
+    pub(super) fn toggle_commit_selected(&mut self, path: PathBuf, row: Option<usize>) {
+        self.begin_commit_multi_selection();
+        let shown = self.commit_selected_row(&path);
+        let moved = row.is_some() && shown.is_some() && shown != row;
+        self.set_commit_cursor(&path, row);
+        let group = self.commit_preferred_group(&path);
+        let commit = &mut self.git.commit;
+        if moved || commit.marked.remove(&path).is_none() {
+            commit.marked.insert(path.clone(), group);
+        }
+        commit.selected = Some(path.clone());
+        commit.anchor = Some(path);
+        if commit.marked.is_empty() {
+            commit.selected = None;
+        }
+    }
+
+    /// 选中从扩展选区的起点到文件 `path` 的第一条可见行之间的各行。
+    pub(super) fn select_commit_range(&mut self, path: &Path) {
+        let index = self
+            .git
+            .status
+            .as_ref()
+            .and_then(|s| s.entries.iter().position(|e| e.path == path));
+        if let Some(row) = index.and_then(|i| self.commit_rows().file_row(i, None)) {
             self.select_commit_rows(row);
         }
     }
@@ -323,37 +390,37 @@ impl App {
             Some(CommitRow::File { index, .. }) => Some(status.entries[*index].path.clone()),
             _ => None,
         };
-        let group_at = |r| self.commit_selection_group(rows.group_of(r));
-        let from = self
-            .git
-            .commit
-            .anchor
-            .as_ref()
-            .and_then(|(group, path)| {
-                (0..rows.len())
-                    .find(|&r| group_at(r) == *group && file_at(r).as_ref() == Some(path))
+        let from = [&self.git.commit.anchor, &self.git.commit.selected]
+            .into_iter()
+            .flatten()
+            .find_map(|path| {
+                let index = status.entries.iter().position(|e| &e.path == path)?;
+                rows.file_row(index, self.commit_preferred_group(path))
             })
             .unwrap_or(to);
-        let mut marked: HashMap<_, HashSet<_>> = HashMap::new();
+        let mut marked = HashMap::new();
         for r in from.min(to)..=from.max(to) {
-            if let Some(path) = file_at(r) {
-                marked.entry(group_at(r)).or_default().insert(path);
-            } else if let CommitRow::Dir { .. } = rows[r] {
-                marked
-                    .entry(group_at(r))
-                    .or_default()
-                    .extend(self.commit_dir_files(r));
+            let group = rows.group_of(r);
+            match file_at(r) {
+                Some(path) => {
+                    marked.entry(path).or_insert(group);
+                }
+                None => {
+                    for path in self.commit_dir_files(r) {
+                        marked.entry(path).or_insert(group);
+                    }
+                }
             }
         }
         let current = file_at(to).or_else(|| self.commit_dir_files(to).into_iter().next());
         let Some(current) = current else {
             return;
         };
-        let (from_group, to_group) = (group_at(from), group_at(to));
-        self.git.commit.anchor =
-            Some((from_group, file_at(from).unwrap_or_else(|| current.clone())));
+        marked.insert(current.clone(), rows.group_of(to));
+        self.git.commit.anchor = file_at(from).or(Some(current.clone()));
         self.git.commit.marked = marked;
-        self.set_commit_current(current, to_group, false);
+        self.set_commit_cursor(&current, Some(to));
+        self.git.commit.selected = Some(current);
         self.reveal_commit_selection();
     }
 
@@ -368,14 +435,9 @@ impl App {
             return;
         };
         let rows = self.commit_rows();
-        let selected = self.git.commit.selected.as_deref();
-        let Some(i) = rows.iter().enumerate().position(|(row, r)| match r {
-            CommitRow::File { index, .. } => {
-                Some(status.entries[*index].path.as_path()) == selected
-                    && self.commit_selection_group(rows.group_of(row))
-                        == self.git.commit.selected_group
-            }
-            _ => false,
+        let Some(i) = self.git.commit.selected.as_deref().and_then(|path| {
+            let index = status.entries.iter().position(|e| e.path == path)?;
+            rows.file_row(index, self.commit_preferred_group(path))
         }) else {
             return;
         };
@@ -386,8 +448,8 @@ impl App {
             before + i as f32 * COMMIT_ROW,
             before + (i + 1) as f32 * COMMIT_ROW,
         );
-        // 只在固定行盖住该行时才滚：滚到该行正好露在它所在的组、目录（层数对应的行数，不超过
-        // 能固定的层数）下面。已经露着的不动，单击列表不会跳、顶上固定的行也不会变。
+        // 只在固定行遮住该行时才滚：滚到该行正好露在它所在的组、目录（层数对应的行数，不超过
+        // 能固定的层数）下面。已经露出的不动，单击列表不会跳、顶上固定的行也不会变。
         let covered = self
             .commit_sticky(&rows)
             .iter()
@@ -494,23 +556,16 @@ impl App {
     fn commit_anchor(&self, rows: &CommitRows) -> Option<usize> {
         let (status, root) = (self.git.status.as_ref()?, self.git.root.as_deref()?);
         let selected = self.git.commit.selected.as_deref()?;
-        let group = self.git.commit.selected_group;
-        let index = status
-            .entries
-            .iter()
-            .position(|e| e.path == selected && group.is_none_or(|group| group.holds(e, true)))?;
+        let index = status.entries.iter().position(|e| e.path == selected)?;
         let entry = &status.entries[index];
         // 目录排在其子目录之前，因此最后一个包含该文件的行即最内层。
-        rows.iter().enumerate().rposition(|(i, row)| {
-            group.is_none_or(|group| rows.group_of(i) == Some(group))
-                && match row {
-                    CommitRow::File { index: i, .. } => *i == index,
-                    CommitRow::Group(group) => group.holds(entry, self.git.commit.staging()),
-                    CommitRow::Dir { group, dir, .. } => {
-                        group.holds(entry, self.git.commit.staging())
-                            && entry.path.starts_with(root.join(dir))
-                    }
-                }
+        rows.iter().rposition(|row| match row {
+            CommitRow::File { index: i, .. } => *i == index,
+            CommitRow::Group(group) => group.holds(entry, self.git.commit.staging()),
+            CommitRow::Dir { group, dir, .. } => {
+                group.holds(entry, self.git.commit.staging())
+                    && entry.path.starts_with(root.join(dir))
+            }
         })
     }
 
@@ -549,10 +604,10 @@ impl App {
 
     /// 对更改列表中选中的文件执行 `action`（显示差异、打开源文件、回滚），返回是否已处理。
     ///
-    /// 焦点不在更改列表上、正在浏览历史提交的文件时不处理，按键继续交给其他绑定。
+    /// 焦点不在更改列表上时不处理，按键继续交给其他绑定。
     pub(in crate::app) fn run_changes_action(&mut self, action: crate::keymap::Action) -> bool {
         use crate::keymap::Action;
-        if self.focus != Focus::CommitList || self.log_diff_tree().is_some() {
+        if self.focus != Focus::CommitList {
             return false;
         }
         let Some(current) = self.git.commit.selected.clone() else {
@@ -568,12 +623,12 @@ impl App {
                 if shown {
                     self.focus = Focus::Editor;
                 } else {
-                    self.select_commit_row_file(current, self.git.commit.selected_group);
+                    self.select_commit_file(current);
                 }
             }
             Action::ChangesOpenSource => {
                 let files: Vec<&PathBuf> = (paths.iter())
-                    .filter(|path| winc_backend::fs::is_file(path))
+                    .filter(|path| self.may_be_file(path))
                     .collect();
                 for path in &files {
                     self.open_path(path);
@@ -582,19 +637,10 @@ impl App {
                     self.focus = Focus::Editor;
                 }
             }
-            _ => self.rollback_commit_selection(),
+            _ => self.confirm_commit_rollback(paths),
         }
         self.request_redraw();
         true
-    }
-
-    fn rollback_commit_selection(&mut self) {
-        let group = self.git.commit.selected_group;
-        if !self.git.commit.staging()
-            || matches!(group, Some(CommitGroup::Changes | CommitGroup::Untracked))
-        {
-            self.confirm_commit_rollback(self.commit_selected_paths(group));
-        }
     }
 
     /// 处理改动列表中的按键。
@@ -607,21 +653,9 @@ impl App {
     }
 
     /// [`App::on_key_commit_list`] 按下的是 `key` 时做的事。
-    ///
-    /// 浏览历史提交的文件时只处理移动和展开收起：勾选、回滚、打开工作区文件都不适用。
     pub(in crate::app) fn commit_list_key(&mut self, key: &Key) {
-        if self.git.commit.browse
-            && matches!(
-                key,
-                Key::Named(
-                    NamedKey::Space
-                        | NamedKey::Backspace
-                        | NamedKey::Delete
-                        | NamedKey::Enter
-                        | NamedKey::Tab
-                )
-            )
-        {
+        // 选中的是其他仓库的文件：回车、`⌫`、空格作用于该文件，方向键回到当前仓库的列表。
+        if self.git.commit.other_selected.is_some() && self.other_selection_key(key) {
             return;
         }
         let rows = self.commit_rows();
@@ -637,11 +671,10 @@ impl App {
                 _ => None,
             })
             .collect();
-        let selected = self.git.commit.selected.as_deref();
-        let group = self.git.commit.selected_group;
-        let at = files.iter().position(|&(r, i)| {
-            Some(status.entries[i].path.as_path()) == selected
-                && self.commit_selection_group(rows.group_of(r)) == group
+        let at = self.git.commit.selected.as_deref().and_then(|path| {
+            let index = status.entries.iter().position(|e| e.path == path)?;
+            let row = rows.file_row(index, self.commit_preferred_group(path))?;
+            files.iter().position(|&(r, _)| r == row)
         });
         // 选中文件所在的行；文件被收起而不可见时为收起它的目录（或组）所在的行。
         let anchor = self.commit_anchor(&rows);
@@ -698,10 +731,11 @@ impl App {
                 | NamedKey::PageDown,
             ) => {
                 if let (Some(next), Some(row)) = (target, row) {
-                    if self.pointer.modifiers.shift_key() && !self.git.commit.browse {
+                    if self.pointer.modifiers.shift_key() {
                         self.select_commit_rows(row);
                     } else {
-                        self.select_commit_row_file(next, rows.group_of(row));
+                        self.set_commit_cursor(&next, Some(row));
+                        self.select_commit_file(next);
                     }
                 }
             }
@@ -722,19 +756,20 @@ impl App {
                 }
             }
             Key::Named(NamedKey::Space) => {
-                if self.git.commit.staging() {
-                    if let Some(group) = group {
-                        let paths = self.commit_selected_paths(Some(group));
-                        self.stage_paths(&paths, group != CommitGroup::Staged);
-                    }
-                } else if let Some(i) = at {
+                if let Some(i) = at {
                     self.toggle_commit_check(files[i].1);
                 }
             }
-            Key::Named(NamedKey::Backspace | NamedKey::Delete) => self.rollback_commit_selection(),
+            // `⌫` 确认后回滚选中的文件。
+            Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                let paths = self.commit_selection();
+                if !paths.is_empty() {
+                    self.confirm_commit_rollback(paths);
+                }
+            }
             Key::Named(NamedKey::Enter) => {
                 if let Some(path) = target
-                    && winc_backend::fs::is_file(&path)
+                    && self.may_be_file(&path)
                 {
                     self.open_path(&path);
                     self.focus = Focus::Editor;
@@ -746,7 +781,7 @@ impl App {
             }
             Key::Named(NamedKey::Escape) if self.commit_multi_selected() => {
                 if let Some(path) = self.git.commit.selected.clone() {
-                    self.select_commit_row_file(path, group);
+                    self.select_commit_file(path);
                 }
             }
             Key::Named(NamedKey::Escape) if self.editor.active.is_some() => {
@@ -760,7 +795,7 @@ impl App {
 
 /// 按 `state` 的收起、平铺设置排出 `status` 的各行，按（`generation`，排列设置的版本）缓存在
 /// `state` 中；没有状态或仓库时返回空的列表。
-pub(in crate::app::git) fn rows_of(
+fn rows_of(
     state: &CommitState,
     status: Option<&Status>,
     root: Option<&Path>,

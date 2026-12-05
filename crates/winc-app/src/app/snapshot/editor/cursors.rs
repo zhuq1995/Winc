@@ -1,5 +1,4 @@
-//! 多光标与列选择的测试：键位表中的快捷键、`⌥` 单击、`⇧⌥` 拖动与中键拖动、多光标的复制粘贴，
-//! 以及多个光标、列选择的截图。
+//! 多光标与列选择的测试：键位表中的快捷键、`⌥` 单击、`⇧⌥` 拖动与中键拖动、多光标的复制粘贴。
 
 use super::*;
 use crate::app::snapshot::editor::navigation::press;
@@ -67,6 +66,7 @@ fn caret(pos: (usize, usize)) -> ((usize, usize), (usize, usize)) {
 
 #[test]
 fn cursors_are_added_with_the_keymap_and_removed_with_escape() {
+    crate::app::snapshot::use_vscode_keys();
     let (mut app, dir) = cursors_app("cursor-keys", false);
     let line = app.editor.active().unwrap().text().line_start(1);
     app.select(line + 8, line + 8);
@@ -228,6 +228,7 @@ fn copy_and_paste_with_several_cursors() {
 
 #[test]
 fn line_ends_cursor_undo_and_keyboard_columns() {
+    crate::app::snapshot::use_vscode_keys();
     let (mut app, dir) = cursors_app("cursor-more", false);
     let start = |app: &App, line| app.editor.active().unwrap().text().line_start(line);
 
@@ -240,10 +241,10 @@ fn line_ends_cursor_undo_and_keyboard_columns() {
         [caret((1, 18)), caret((2, 17)), caret((3, 18))]
     );
 
-    // ⌘U 恢复添加光标之前的选区，⇧⌘U 重做该操作。
+    // ⌘U 恢复添加光标之前的选区，「光标重做」重做该操作。
     assert!(press(&mut app, &["cmd"], KeyCode::Char('u')));
     assert_eq!(carets(&app), [((1, 0), (3, 18))]);
-    assert!(press(&mut app, &["cmd", "shift"], KeyCode::Char('u')));
+    assert!(app.run_action(crate::keymap::Action::CursorRedo));
     assert_eq!(carets(&app).len(), 3);
     app.run(Command::Insert(" //".into()));
     assert!(text(&app).contains("let alpha = 1; //\n    let beta = 2; //\n    let gamma = 3; //"));
@@ -297,43 +298,4 @@ fn line_ends_cursor_undo_and_keyboard_columns() {
     assert!(!press(&mut app, &["alt"], KeyCode::Enter));
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：三行各一个光标加两处选中的词，以及从第 1 行第 4 列到第 4 行第 12 列的列选择，
-/// 浅色与深色各一张。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_cursors() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let (mut app, dir) = cursors_app("cursors", dark);
-
-        // 三行各一个光标、两处选中的词。
-        let line = app.editor.active().unwrap().text().line_start(1);
-        app.select(line + 8, line + 8);
-        press(&mut app, add_cursor_mods(), KeyCode::Down);
-        press(&mut app, add_cursor_mods(), KeyCode::Down);
-        let at = app.editor.active().unwrap().text().line_start(4) + 16;
-        app.editor.active_mut().unwrap().toggle_cursor(at);
-        app.run(Command::MoveRight {
-            word: true,
-            extend: true,
-        });
-        app.blink.visible = true;
-        shoot(&mut app, &format!("cursors-multiple-{theme}"));
-
-        // 列选择：从第 1 行第 4 列框到第 4 行第 12 列。
-        app.pointer.modifiers = ModifiersState::SHIFT | ModifiersState::ALT;
-        let (x, y) = point(&app, 1, 4);
-        app.on_mouse_move(x, y);
-        app.on_mouse_down(MouseButton::Left);
-        let (x, y) = point(&app, 4, 12);
-        app.on_mouse_move(x, y);
-        app.on_mouse_up(MouseButton::Left);
-        app.pointer.modifiers = ModifiersState::empty();
-        app.blink.visible = true;
-        shoot(&mut app, &format!("cursors-column-{theme}"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

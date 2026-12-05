@@ -86,15 +86,15 @@ fn the_pdf_preview_returns_to_where_it_was_left() {
     assert!(app.pdf_key(&Key::Named(NamedKey::Home)));
     settle(&mut app);
     app.remember_session();
-    let saved: Vec<_> = (app.state.places.iter())
-        .filter(|(_, place)| place.view.is_some())
-        .collect();
+    let read = |(_, place): &&(PathBuf, winc_config::FilePlace)| place.view.is_some();
+    let saved: Vec<_> = app.state.places.iter().filter(read).collect();
     assert_eq!(saved.len(), 1, "{saved:?}");
     assert_eq!(saved[0].0.file_name(), second.file_name());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 阅读位置随现场保存：重新启动后以另一个缩放倍数打开，显示的仍是同一页的同一处。
+/// 阅读位置记在状态里：重新启动后以另一个缩放倍数打开，显示的仍是同一页的同一处；没有打开
+/// 目录时同样记得。
 #[test]
 fn the_pdf_place_is_restored_with_the_session() {
     let dir = sample_folder("pdf-places-session");
@@ -118,8 +118,26 @@ fn the_pdf_place_is_restored_with_the_session() {
     );
     assert!(same(place(&next, &path), left), "{left:?}");
 
-    // 记录的页已不存在（文件被替换为较短的文档）时从开头显示。文件仍被前两个实例打开，部分系统
-    // 不允许此时覆盖它，因此改写记录的页码。
+    // 不打开目录、只打开这个文件：同样回到原处，看到的新位置也记得下来。
+    let mut alone = blank_app(false);
+    alone.state = app.state.clone();
+    alone.open_path(&path);
+    settle(&mut alone);
+    assert!(alone.editor.root().is_none());
+    assert!(same(place(&alone, &path), left), "{left:?}");
+    alone.scroll_pdf(-900.0);
+    settle(&mut alone);
+    let further = place(&alone, &path);
+    alone.remember_session();
+    let saved = alone
+        .state
+        .places
+        .iter()
+        .find(|(file, _)| file.file_name() == path.file_name());
+    assert!(same(saved.and_then(|(_, place)| place.view), further));
+
+    // 记录的页已不存在（文件被替换为较短的文档）时从开头显示。文件仍被前几个实例打开，部分
+    // 系统不允许此时覆盖它，因此改写记录的页码。
     let mut short = blank_app(false);
     short.state = app.state.clone();
     for (_, place) in &mut short.state.places {

@@ -51,7 +51,10 @@ pub(super) fn file_url(path: &Path) -> String {
 
 /// 有没有 `curl`：下载类的测试要用它，没有时跳过这些测试。
 pub(super) fn has_curl() -> bool {
-    command("curl").arg("--version").output().is_ok()
+    crate::web::command("curl")
+        .arg("--version")
+        .output()
+        .is_ok()
 }
 
 /// 整个 appcast。
@@ -144,17 +147,6 @@ fn versions_compare_by_number() {
 }
 
 #[test]
-fn download_progress_is_a_whole_percent() {
-    assert_eq!(percent(0, 200), 0);
-    assert_eq!(percent(1, 200), 0);
-    assert_eq!(percent(100, 200), 50);
-    assert_eq!(percent(200, 200), 100);
-    // 比预期多的字节（长度不对，核对时会报错）不超过 100；不知道长度时为 0。
-    assert_eq!(percent(300, 200), 100);
-    assert_eq!(percent(10, 0), 0);
-}
-
-#[test]
 fn installation_type_selects_its_own_payload() {
     let sig = encode_base64(&[1; 64]);
     let tagged = |version, kind, url| {
@@ -199,12 +191,19 @@ fn release_appcast_matches_packages() {
     let bytes = std::fs::read(bundle.join("updates").join(FEED_FILE)).unwrap();
     let xml =
         std::str::from_utf8(signed_part(&bytes, &key).expect("signed release appcast")).unwrap();
-    #[cfg(windows)]
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    let packages = [
+        (Some("nsis"), "nsis", "windows-arm64-setup.exe"),
+        (Some("msi"), "msi", "windows-arm64.msi"),
+    ];
+    #[cfg(all(windows, not(target_arch = "aarch64")))]
     let packages = [
         (Some("nsis"), "nsis", "windows-x64-setup.exe"),
         (Some("msi"), "msi", "windows-x64.msi"),
     ];
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), target_arch = "aarch64"))]
+    let packages = [(None, "appimage", "linux-arm64.AppImage")];
+    #[cfg(all(not(windows), not(target_arch = "aarch64")))]
     let packages = [(None, "appimage", "linux-x64.AppImage")];
     for (installer, directory, suffix) in packages {
         let item = newest_for_installer(xml, std::env::consts::ARCH, installer).unwrap();
@@ -214,6 +213,25 @@ fn release_appcast_matches_packages() {
         verify(&item, &payload, &key)
             .expect("release payload signature matches the embedded public key");
     }
+}
+
+#[test]
+fn scoop_installs_are_told_apart_by_the_record_scoop_leaves() {
+    let dir = std::env::temp_dir().join(format!("winc-scoop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("winc.exe");
+    // 解压出来的便携版：没有安装记录。
+    assert!(!from_scoop(&exe));
+    // 旧版 Scoop 的两个文件都在才算，单独一个 `manifest.json` 可能是别的东西。
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    assert!(!from_scoop(&exe));
+    std::fs::write(dir.join("install.json"), "{}").unwrap();
+    assert!(from_scoop(&exe));
+    std::fs::remove_file(dir.join("install.json")).unwrap();
+    std::fs::write(dir.join("scoop-install.json"), "{}").unwrap();
+    assert!(from_scoop(&exe));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 下载签名正确的文件替换原来的 AppImage，保留可执行；签名或大小不对时原文件不动，也不留下
@@ -330,7 +348,7 @@ fn the_first_verified_feed_wins() {
     ];
     let verifying = key.verifying_key();
     assert!(race(&feeds, &verifying).unwrap().contains("<channel>"));
-    assert_eq!(race(&feeds[..3], &verifying), None);
+    assert!(race(&feeds[..3], &verifying).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

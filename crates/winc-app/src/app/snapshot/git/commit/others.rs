@@ -5,7 +5,7 @@ use crate::app::OtherRow;
 use crate::app::input::context_menu::{MenuCommand, MenuEntry};
 
 /// 建一个放着两个仓库 `a`、`b` 的目录并打开，各有一个改过的文件和一个未跟踪的文件。
-fn two_repositories(name: &str, dark: bool) -> Option<(App, PathBuf, PathBuf)> {
+pub(super) fn two_repositories(name: &str, dark: bool) -> Option<(App, PathBuf, PathBuf)> {
     let dir = search_folder(name);
     for repo in ["a", "b"] {
         let repo = dir.join(repo);
@@ -25,132 +25,7 @@ fn two_repositories(name: &str, dark: bool) -> Option<(App, PathBuf, PathBuf)> {
     Some((app, dir.join("a"), dir.join("b")))
 }
 
-#[test]
-fn other_repositories_are_listed_after_the_current_one_and_a_click_switches() {
-    let Some((mut app, a, b)) = two_repositories("git-all-repositories", false) else {
-        return;
-    };
-    app.run_action(Action::ShowCommit);
-    paint(&mut app);
-    assert_eq!(app.git.root.as_ref(), Some(&a));
-
-    // 没有选过时随样式：暂存区视图只显示当前仓库，勾选式列出其他仓库。有多个仓库时「⋯」菜单
-    // 里有开关，关掉以后只显示当前仓库。
-    let toggle = MenuCommand::CommitAllRepositories;
-    assert!(app.commit_more_menu().iter().any(|entry| match entry {
-        MenuEntry::Submenu(_, items) => items.contains(&MenuEntry::Item(toggle, true)),
-        _ => false,
-    }));
-    app.git.commit.set_staging(true);
-    assert!(!app.menu_checked(toggle) && app.commit_other_rows().is_empty());
-    app.git.commit.set_staging(false);
-    assert!(app.menu_checked(toggle) && !app.commit_other_rows().is_empty());
-    app.run_commit_more_command(toggle);
-    assert!(!app.menu_checked(toggle) && app.commit_other_rows().is_empty());
-    let alone = app.commit_max_scroll();
-    app.run_commit_more_command(toggle);
-    assert!(app.menu_checked(toggle));
-
-    // 按仓库列表的顺序每个仓库一节：当前仓库的标题行下面是它的改动列表，另一个仓库的标题行
-    // 下面按组列出它的文件，一起滚动。
-    use crate::app::OtherGroup::{Changes, Untracked};
-    let listed = [
-        OtherRow::Current,
-        OtherRow::Repository(1),
-        OtherRow::Group(1, Changes),
-        OtherRow::File(1, 0),
-        OtherRow::Group(1, Untracked),
-        OtherRow::File(1, 1),
-    ];
-    assert_eq!(app.commit_other_rows(), listed);
-    assert_eq!(app.commit_rows_before(), 1);
-    app.layout.sidebar.h = 200.0;
-    assert!(app.commit_max_scroll() > alone);
-    app.relayout();
-    paint(&mut app);
-    let rows = app.commit_rows().len();
-    let hit = |app: &App, t: CommitTarget| app.hits.commit.iter().find(|(_, h)| *h == t).unwrap().0;
-    let current = hit(&app, CommitTarget::CurrentRepository);
-    let first = hit(&app, CommitTarget::Group(CommitGroup::Changes));
-    assert_eq!(first.y, current.y + COMMIT_ROW);
-    let header = hit(&app, CommitTarget::OtherRepository(1));
-    let last = hit(&app, CommitTarget::File(1));
-    assert_eq!(header.y, last.y + COMMIT_ROW);
-    assert_eq!(rows, 4);
-
-    // 折叠：另一个仓库只剩标题行；当前仓库一节也只剩标题行，下面的仓库紧跟在它后面。
-    app.press_commit(CommitTarget::OtherFold(1));
-    assert_eq!(app.commit_other_rows(), listed[..2]);
-    app.press_commit(CommitTarget::OtherFold(1));
-    app.press_commit(CommitTarget::CurrentRepository);
-    assert!(app.current_section_folded() && app.commit_block_len() == 0);
-    paint(&mut app);
-    assert_eq!(
-        hit(&app, CommitTarget::OtherRepository(1)).y,
-        current.y + COMMIT_ROW
-    );
-    let has = |app: &App, t: CommitTarget| app.hits.commit.iter().any(|(_, h)| *h == t);
-    assert!(!has(&app, CommitTarget::Group(CommitGroup::Changes)));
-
-    // 收起到一半：只记录当前仓库标题行及其上方的命中区域，正在移动的行不记录。
-    let half = crate::app::Clock::frozen(
-        std::time::Duration::from_millis(1000),
-        std::time::Duration::from_millis(2000),
-    );
-    app.git.commit.fold_motion = Some(crate::app::git::commit::FoldMotion {
-        rows: listed.to_vec(),
-        parent: 0,
-        count: 0,
-        height: rows as f32 * COMMIT_ROW,
-        expanding: false,
-        clock: half,
-    });
-    paint(&mut app);
-    assert!(has(&app, CommitTarget::CurrentRepository));
-    assert!(!has(&app, CommitTarget::OtherRepository(1)));
-    app.git.commit.fold_motion = None;
-    app.press_commit(CommitTarget::CurrentRepository);
-    assert!(!app.current_section_folded());
-    paint(&mut app);
-
-    // 点另一个仓库的文件：切换到那个仓库，选中该文件并预览差异；列表的顺序不变，✓ 移过去。
-    let file = hit(&app, CommitTarget::OtherFile(1, 0));
-    click(&mut app, (file.x + 60.0, file.y + 4.0));
-    assert_eq!(app.git.root.as_ref(), Some(&b));
-    let main = b.join("src/main.rs");
-    assert_eq!(app.git.commit.selected.as_deref(), Some(main.as_path()));
-    assert_eq!(
-        app.editor.active().unwrap().title.as_deref(),
-        Some("main.rs · 差异")
-    );
-    assert_eq!(app.commit_other_rows()[0], OtherRow::Repository(0));
-    assert_eq!(app.commit_other_rows().last(), Some(&OtherRow::Current));
-
-    // 当前仓库没有更改时不画空状态：照样列出各个仓库，当前仓库的标题行下面没有行。
-    git_in(&b, &["checkout", "-q", "--", "."]);
-    std::fs::remove_file(b.join("src/new.rs")).unwrap();
-    app.git_refresh();
-    assert_eq!(app.commit_other_rows()[0], OtherRow::Repository(0));
-    assert_eq!(app.commit_other_rows().last(), Some(&OtherRow::Current));
-    paint(&mut app);
-    let header = hit(&app, CommitTarget::OtherRepository(0));
-    click(&mut app, (header.x + 60.0, header.y + 4.0));
-    assert_eq!(app.git.root.as_ref(), Some(&a));
-    // 没有更改的仓库只有一行。
-    app.git_read_summaries();
-    app.poll_git();
-    assert_eq!(
-        app.commit_other_rows(),
-        [OtherRow::Current, OtherRow::Quiet(1)]
-    );
-
-    // 关闭后只剩当前仓库。
-    app.run_commit_more_command(toggle);
-    assert!(app.commit_other_rows().is_empty());
-    let _ = std::fs::remove_dir_all(a.parent().unwrap());
-}
-
-/// 在列表里换仓库只换当前仓库，不换要提交的内容：各文件的勾选和提交信息照样留着。修改上一次
+/// 在列表里换仓库只换当前仓库，不换要提交的内容：各文件的勾选和提交信息仍然留着。修改上一次
 /// 提交时不一并提交其他仓库，它们的勾选留着；提交按钮只算列表里看得到的勾选。
 #[test]
 fn switching_repositories_keeps_checks_and_the_message() {
@@ -165,15 +40,15 @@ fn switching_repositories_keeps_checks_and_the_message() {
     let a_state = app.current_check_state();
     assert_eq!(a_state, Some(false));
 
-    // 点 `b` 的文件：换到 `b`，勾选和提交信息不变。
-    app.press_commit(CommitTarget::OtherFile(1, 0));
+    // 点 `b` 的标题行：换到 `b`，勾选和提交信息不变。
+    app.press_commit(CommitTarget::OtherRepository(1));
     assert_eq!(app.git.root.as_ref(), Some(&b));
     assert_eq!(app.git.commit.message.text(), "一起提交");
     assert_eq!(app.current_check_state(), Some(false));
     assert_eq!(app.other_group_state(0, None), a_state);
     assert_eq!(app.other_checked_count(), 1);
 
-    // 换回 `a`：照样。
+    // 换回 `a`：仍然。
     app.press_commit(CommitTarget::OtherRepository(0));
     assert_eq!(app.git.root.as_ref(), Some(&a));
     assert_eq!(app.current_check_state(), a_state);
@@ -356,74 +231,39 @@ fn staged_files_of_other_repositories_are_committed_alongside() {
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
 }
 
-/// 其他仓库标题行上的分支可以直接点：切换到那个仓库，并展开它的分支选择面板。
+/// 当前仓库没有更改而另一个仓库有更改时提交卡片仍然显示，勾上另一个仓库的文件即可提交。
 #[test]
-fn the_branch_on_another_repository_opens_its_branch_picker() {
-    let Some((mut app, a, b)) = two_repositories("git-other-branch", false) else {
+fn a_clean_current_repository_commits_the_checked_files_of_others() {
+    let Some((mut app, a, b)) = two_repositories("git-clean-current-commit", false) else {
         return;
     };
-    git_in(&b, &["branch", "-q", "topic"]);
+    git_in(&a, &["add", "-A"]);
+    git_in(&a, &["commit", "-q", "-m", "clean"]);
     app.run_action(Action::ShowCommit);
+    app.git_refresh();
+    app.git_read_summaries();
+    app.poll_git();
     paint(&mut app);
     assert_eq!(app.git.root.as_ref(), Some(&a));
-    let hit = |app: &App, t: CommitTarget| app.hits.commit.iter().find(|(_, h)| *h == t).unwrap().0;
-    let chip = hit(&app, CommitTarget::OtherBranch(1));
-    let header = hit(&app, CommitTarget::OtherRepository(1));
-    assert!(chip.x > header.x && chip.right() < header.right());
-    click(&mut app, (chip.x + 4.0, chip.y + 4.0));
-    assert_eq!(app.git.root.as_ref(), Some(&b));
-    assert!(app.picker_lists_branches());
-    assert!(app.git.branches.iter().any(|branch| branch.name == "topic"));
+    assert!(app.git.status.as_ref().unwrap().entries.is_empty());
+    assert!(app.commit_compose_shown() && app.commit_parts().card.is_some());
+    app.press_commit(CommitTarget::OtherCheck(1, 0));
+    app.git.commit.message.set_text("only the other repository");
+    let status = app.git.status.clone().unwrap();
+    assert_eq!(app.commit_blocker(&status), None);
+    app.git_commit();
+    app.poll_commit();
+    let subject = |repo: &Path| {
+        let log = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["log", "-1", "--format=%s"])
+            .output()
+            .unwrap();
+        String::from_utf8(log.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(subject(&b), "only the other repository");
+    assert_eq!(subject(&a), "clean");
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
-}
-
-/// 截图：开着「显示全部仓库」的提交视图（`commit-all-repositories-*`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_commit_all_repositories() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let name = format!("commit-all-repositories-{theme}");
-        let Some((mut app, a, _)) = two_repositories(&name, dark) else {
-            return;
-        };
-        app.run_action(Action::ShowCommit);
-        paint(&mut app);
-        app.press_commit(CommitTarget::OtherCheck(1, 0));
-        shoot(&mut app, &name);
-        let _ = std::fs::remove_dir_all(a.parent().unwrap());
-    }
-}
-
-/// 截图：暂存区视图中列出其他仓库，另一个仓库有一个已暂存的文件（`commit-staging-others-*`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_commit_staging_others() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let name = format!("commit-staging-others-{theme}");
-        let Some((mut app, a, _)) = two_repositories(&name, dark) else {
-            return;
-        };
-        app.settings_toggle(Setting::GitStagingArea);
-        app.run_action(Action::ShowCommit);
-        app.run_commit_more_command(MenuCommand::CommitAllRepositories);
-        app.poll_git();
-        app.press_commit(CommitTarget::OtherStage(1, 0, true));
-        app.poll_commit();
-        app.poll_git();
-        // 鼠标停在未暂存的那一行上：行尾的状态字母换成「＋」。
-        paint(&mut app);
-        let rows = app.hits.commit.iter();
-        let row = rows
-            .clone()
-            .find(|(_, h)| *h == CommitTarget::OtherFile(1, 1));
-        if let Some((row, _)) = row.copied() {
-            app.on_mouse_move(row.x + 60.0, row.y + 4.0);
-        }
-        shoot(&mut app, &name);
-        let _ = std::fs::remove_dir_all(a.parent().unwrap());
-    }
 }
 
 /// 打开另一个仓库里的文件（提交视图开着时当前仓库不跟着换）：当前行追溯按文件所在的仓库跑；
@@ -466,5 +306,63 @@ fn inline_blame_follows_the_repository_of_the_file() {
     app.git_switch_repository(0);
     assert!(!blamed(&mut app, &b.join("src/new.rs")));
     assert!(app.status.message.is_none());
+    let _ = std::fs::remove_dir_all(a.parent().unwrap());
+}
+
+/// 右键「提交」面板里的仓库行：菜单同文件树中目录的四项，都作用于点中的那个仓库的根目录，不切换
+/// 当前仓库；当前仓库、有更改的其他仓库和「没有更改的仓库」下的各行都有这个菜单。仓库就是打开的
+/// 目录时没有相对路径，同文件树的根目录。
+#[test]
+fn repository_rows_offer_the_folder_menu_for_their_own_root() {
+    use crate::app::input::context_menu::repository_menu;
+
+    let Some((mut app, a, b)) = two_repositories("git-repository-menu", false) else {
+        return;
+    };
+    app.run_action(Action::ShowCommit);
+    paint(&mut app);
+    assert_eq!(app.git.root.as_ref(), Some(&a));
+    let hit = |app: &App, t: CommitTarget| app.hits.commit.iter().find(|(_, h)| *h == t).unwrap().0;
+    let all = vec![
+        (MenuCommand::Reveal, true),
+        (MenuCommand::OpenInTerminal, true),
+        (MenuCommand::CopyPath, true),
+        (MenuCommand::CopyRelativePath, true),
+    ];
+
+    let current = hit(&app, CommitTarget::CurrentRepository);
+    right_click(&mut app, (current.x + 60.0, current.y + 4.0));
+    assert_eq!(menu_commands(&app), all);
+    app.run_menu_command(MenuCommand::CopyRelativePath);
+    assert_eq!(app.clipboard.copied.as_deref(), Some("a"));
+
+    // 另一个仓库：终端从它的根目录打开，当前仓库不变。
+    let header = hit(&app, CommitTarget::OtherRepository(1));
+    right_click(&mut app, (header.x + 60.0, header.y + 4.0));
+    assert_eq!(menu_commands(&app), all);
+    app.run_menu_command(MenuCommand::OpenInTerminal);
+    assert_eq!(app.opened_terminal.as_deref(), Some(b.as_path()));
+    assert_eq!(app.git.root.as_ref(), Some(&a));
+
+    // 没有更改的仓库收在「没有更改的仓库」一组里，展开后右键其中的一行。
+    git_in(&b, &["checkout", "-q", "--", "."]);
+    std::fs::remove_file(b.join("src/new.rs")).unwrap();
+    app.git_refresh();
+    app.poll_git();
+    app.git_read_summaries();
+    app.poll_git();
+    app.press_commit(CommitTarget::QuietRepositories);
+    app.git.commit.fold_motion = None;
+    assert_eq!(app.commit_other_rows().last(), Some(&OtherRow::Quiet(1)));
+    paint(&mut app);
+    let quiet = hit(&app, CommitTarget::OtherRepository(1));
+    right_click(&mut app, (quiet.x + 60.0, quiet.y + 4.0));
+    assert_eq!(menu_commands(&app), all);
+    app.run_menu_command(MenuCommand::CopyPath);
+    assert_eq!(app.clipboard.copied.as_deref(), b.to_str());
+    assert_eq!(app.git.root.as_ref(), Some(&a));
+
+    let root = repository_menu(false);
+    assert!(!root.contains(&MenuEntry::Item(MenuCommand::CopyRelativePath, true)));
     let _ = std::fs::remove_dir_all(a.parent().unwrap());
 }

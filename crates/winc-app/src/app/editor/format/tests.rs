@@ -16,15 +16,36 @@ impl App {
     }
 
     /// 保存文档 `id` 时是否先格式化。
+    #[cfg_attr(not(unix), allow(dead_code))] // 只有 Unix 上的格式化测试用到
     pub(in crate::app) fn formats_on_save(&self, id: DocumentId) -> bool {
         self.on_save(Task::Format, id)
     }
 
     /// 测试用：记下一次保存流程的编号；回答保存前的询问时带上它。
+    #[cfg_attr(not(unix), allow(dead_code))] // 只有 Unix 上的格式化测试用到
     pub(in crate::app) fn save_id_for_test(&mut self, id: DocumentId) -> u64 {
         let save_id = self.format.next_id();
         self.format.saving.insert(id, save_id);
         save_id
+    }
+
+    /// 模拟后台已为文档 `id` 的格式化选好工具 `plan`、结果尚未处理，此时标签可能已经关闭。
+    #[cfg_attr(not(unix), allow(dead_code))] // 只有 Unix 上的格式化测试用到
+    pub(in crate::app) fn plan_formatting(&mut self, id: DocumentId, plan: Plan) {
+        let doc = self.editor.document(id).unwrap();
+        let launch = Launch {
+            task: Task::Format,
+            id,
+            save: false,
+            range: None,
+            sent: doc.format_source().unwrap(),
+            line_ending: doc.line_ending,
+            remote: false,
+            root: None,
+            project: None,
+        };
+        self.format.planning.push((id, false));
+        self.format.planned.0.send((launch, Ok(plan))).unwrap();
     }
 
     /// 返回正在后台格式化的文件数。
@@ -46,7 +67,7 @@ fn a_stale_format_result_is_discarded() {
     let doc = editor.active_mut().unwrap();
     doc.execute(Command::Insert("draft ".into()), 1, 4);
     let id = doc.id;
-    let mut app = App::new(editor, None, crate::bench::Bench::off(), Config::default());
+    let mut app = App::for_test(editor, Config::default());
 
     let sent = app.editor.document(id).unwrap().format_source().unwrap();
     let job = app.format.next_id();

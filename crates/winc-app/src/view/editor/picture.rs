@@ -20,22 +20,34 @@ const VECTOR_OVERSCAN: f32 = 64.0;
 /// 4 倍屏幕宽时每个像素约占 8 个物理像素，仍能辨认内容。
 const BASE_EDGE: u32 = 1024;
 
-/// 绘制分栏预览：编辑区右边那一半，左边一道分隔线，中间是跟着文字重绘的图（`App::split`）。
+/// 绘制分栏预览和预览与源代码之间的分隔线。
 ///
 /// 写到一半解析不了时仍然绘制上一张图，底下一行写出错在哪里；一张都还没绘制出来时只写原因。
 pub(in crate::view) fn draw_split(app: &mut App, frame: &mut Frame<'_>) {
+    let area = app.layout.split;
+    let divider_x = area.right().min(app.layout.editor.right());
+    // 裁剪范围包括一像素的分隔线，避免预览中的浮动工具栏遮住源代码。
+    let clip = Rect::new(area.x.min(divider_x), area.y, area.w + 1.0, area.h);
+    frame.within(clip, |frame| draw_split_content(app, frame, divider_x));
+}
+
+fn draw_split_content(app: &mut App, frame: &mut Frame<'_>, divider_x: f32) {
     let area = app.layout.split;
     let Some(doc) = app.editor.active().filter(|_| area.w > 0.0) else {
         return;
     };
     let (id, kind) = (doc.id, doc.preview_kind());
-    let p = app.palette;
-    frame.rect(area, p.editor_bg);
+    let p = &*app.palette;
+    frame.surface(area, p.editor_bg);
     // 悬停、拖动分隔线时用强调色，表示可以左右拖动。
     let active = app.split_divider_active();
     let line = if active { p.accent } else { p.border };
-    frame.rect(Rect::new(area.x - 1.0, area.y, 1.0, area.h), line);
-    if kind == Some(winc_editor::PreviewKind::Markdown) {
+    frame.rect(Rect::new(divider_x, area.y, 1.0, area.h), line);
+    if kind == Some(winc_editor::PreviewKind::Latex) {
+        crate::view::preview::latex::draw(app, frame, area);
+        return;
+    }
+    if kind.is_some_and(winc_editor::PreviewKind::typeset) {
         crate::view::preview::markdown::draw(app, frame, area);
         return;
     }
@@ -58,7 +70,7 @@ pub(in crate::view) fn draw_split(app: &mut App, frame: &mut Frame<'_>) {
     let message = t!("editor-preview-failed", reason = reason);
     let line = Rect::new(area.x + 16.0, area.bottom() - 32.0, area.w - 32.0, 20.0);
     let text = ellipsize(frame, &message, app.fonts.ui_small, line.w);
-    ui_text_small(frame, app, line.x, line, &text, p.error, area);
+    ui_text_small(frame, app, line.x, line, &text, app.palette.error, area);
 }
 
 /// 绘制图片预览：位置与大小由缩放倍数和滚动位置决定（`PictureView::rect`），
@@ -79,7 +91,7 @@ pub(super) fn draw_picture(
     else {
         return;
     };
-    let p = app.palette;
+    let p = &*app.palette;
     let scale = frame.scale();
     let shown = Placed::new(shown, scale, editor);
     let goal = Placed::new(goal, scale, editor);
@@ -262,13 +274,10 @@ fn bounded(size: (u32, u32), limit: u32) -> (u32, u32) {
 
 /// 绘制 SVG；`shown` 是这一帧的位置，`goal` 是缩放过渡结束后的位置。
 ///
-/// 按 `goal` 的大小光栅化预览区域内的部分，四周多出 `VECTOR_OVERSCAN`：位图的大小取决于预览
-/// 区域，与缩放倍数无关。光栅化的长边不超过 [`svg::MAX_EDGE`]，超过时按比例缩小后放大显示；
-/// 缩放的各档已受该上限限制，只有放大后又增大窗口时才会超过。
-///
-/// 带滤镜的 SVG 光栅化一次可能耗时较长，交给后台线程。完成之前、以及平移超出已光栅化的范围
-/// 时，把已有的位图缩放到这一帧的位置，其余位置显示整张图的低分辨率位图
-/// （`PictureCache::base`）；长边不超过 `BASE_EDGE` 的图整张光栅化，不需要低分辨率位图。
+/// 按 `goal` 的大小光栅化预览区域内的部分，四周多出 `VECTOR_OVERSCAN`，位图大小与缩放倍数无关；光栅
+/// 化的长边不超过 [`svg::MAX_EDGE`]，超过时按比例缩小后放大显示。带滤镜的 SVG 光栅化一次可能耗时较
+/// 长，交给后台线程：完成之前、以及平移超出已光栅化的范围时，把已有的位图缩放到这一帧的位置，其余位
+/// 置显示整张图的低分辨率位图（`PictureCache::base`）；长边不超过 `BASE_EDGE` 的图整张光栅化。
 fn draw_vector(
     app: &mut App,
     frame: &mut Frame<'_>,

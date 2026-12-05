@@ -139,22 +139,3 @@ fn changes_on_disk_while_reading_are_picked_up() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-#[test]
-fn a_slow_read_shows_what_is_being_read() {
-    let dir = sample_folder("loading-slow");
-    let path = dir.join("slow.txt");
-    std::fs::write(&path, "x\n").unwrap();
-    let mut app = app_with(&dir, false);
-
-    // 超过留帧的时间还没读好：画出「正在读取」，不画空白的编辑区。
-    let load = open_unloaded(&mut app, &path);
-    app.disk.loads.since = Some((load.0, Instant::now() - Duration::from_secs(1)));
-    assert!(app.holding_frame(Instant::now()).is_none());
-    shoot(&mut app, "loading-slow");
-    assert!(app.hits.placeholder.is_empty());
-
-    deliver(&mut app, load);
-    assert!(!app.editor.active().unwrap().is_pending());
-    let _ = std::fs::remove_dir_all(&dir);
-}

@@ -55,18 +55,29 @@ fn the_current_worktree_main_and_held_branches() {
 }
 
 #[test]
-fn a_worktree_is_named_after_its_folder() {
-    assert_eq!(worktree_name(&worktree("/r/winc.git", None)), "winc");
+fn location_prefix_uses_the_displayed_path_separator() {
+    for (path, separator, expected) in [
+        (r"C:\src\Winc.worktrees", '\\', r"C:\src\Winc.worktrees\"),
+        (r"C:\", '\\', r"C:\"),
+        ("C:/src/Winc.worktrees", '\\', "C:/src/Winc.worktrees/"),
+        ("host:/src/Winc.worktrees", '/', "host:/src/Winc.worktrees/"),
+        (
+            "//wsl.localhost/Ubuntu/home/me",
+            '/',
+            "//wsl.localhost/Ubuntu/home/me/",
+        ),
+        ("host:/", '/', "host:/"),
+    ] {
+        assert_eq!(directory_prefix(path.to_owned(), separator), expected);
+    }
 }
 
 #[test]
 fn removing_a_worktree_from_a_project_without_a_window_still_requires_confirmation() {
     use winit::keyboard::{Key, NamedKey};
 
-    let mut app = App::new(
+    let mut app = App::for_test(
         winc_editor::Editor::default(),
-        None,
-        crate::bench::Bench::off(),
         winc_config::Config::default(),
     );
     let linked = worktree("/r/winc.worktrees/feature", branch("feature"));

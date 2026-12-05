@@ -38,6 +38,8 @@ mod feed;
 #[cfg(test)]
 mod file_types;
 mod icons;
+#[cfg(test)]
+mod linux_baseline;
 mod samples;
 mod server;
 mod sparkle;
