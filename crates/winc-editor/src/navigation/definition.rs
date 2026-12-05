@@ -50,9 +50,43 @@ impl Definition {
 ///
 /// 例如 `return f(x) {`、`new Foo(a) {`。
 const NOT_RETURN_TYPES: &[&str] = &[
-    "return", "new", "else", "throw", "await", "yield", "case", "go", "defer", "puts", "print",
-    "echo", "not", "and", "or", "in", "of", "typeof", "delete", "raise", "do", "then", "when",
-    "if", "while", "for", "switch", "catch", "using", "lock", "sizeof", "default", "export",
+    "return",
+    "new",
+    "else",
+    "throw",
+    "await",
+    "yield",
+    "case",
+    "go",
+    "defer",
+    "puts",
+    "print",
+    "echo",
+    "not",
+    "and",
+    "or",
+    "in",
+    "of",
+    "typeof",
+    "delete",
+    "raise",
+    "do",
+    "then",
+    "when",
+    "if",
+    "while",
+    "for",
+    "switch",
+    "catch",
+    "using",
+    "lock",
+    "sizeof",
+    "default",
+    "export",
+    "try",
+    "co_await",
+    "co_return",
+    "co_yield",
 ];
 
 /// 出现在名字之前时表明该行是语句而非声明的单词（不区分大小写），如 `return x;`、SQL 的
@@ -79,6 +113,11 @@ enum Check {
     Statement,
     /// 名字之前是类型：不是语句关键字（[`NOT_TYPES`]），也不是乘法 `a * b` 或按位与 `a & b`。
     CDeclaration,
+    /// 不写返回类型的函数（`name(…) {`、`name() {`）：C 和 Objective-C 中只在返回类型单独写在
+    /// 上一行时算定义（[`return_type_above`]）。C 自 C99 起没有不写返回类型的函数定义，
+    /// Objective-C 的方法写作 `- (类型)名字`，其余情况只能是后接代码块的宏调用
+    /// （`each_index(i, n) {`）。`.h` 按 C 识别，C++ 头文件中类内的构造函数因此同样不算。
+    UntypedFunction,
     /// 多行枚举的成员必须位于 `enum` 块内（[`in_enum`]），以区别逐行书写的实参；只看一行时不检查。
     Enumerator,
 }
@@ -114,6 +153,15 @@ fn forms(name: &str, local: bool) -> Vec<(String, Form)> {
             },
         )
     };
+    let untyped_function = |pattern| {
+        (
+            pattern,
+            Form {
+                kind: Kind::Declaration,
+                check: Check::UntypedFunction,
+            },
+        )
+    };
 
     let mut all = vec![
         // 关键字后跟名字：函数、类型、模块和常量的声明。
@@ -130,13 +178,13 @@ fn forms(name: &str, local: bool) -> Vec<(String, Form)> {
         // C 的 `#define` 宏。
         declaration(format!(r"#\s*define\s+(?P<NAME>{escaped}){after}")),
         // shell 函数 `name() {`（`function name` 写法由第一条规则覆盖）。
-        declaration(format!(r"^(?P<NAME>{escaped})\s*\(\)\s*\{{")),
+        untyped_function(format!(r"^(?P<NAME>{escaped})\s*\(\)\s*\{{")),
         // JS 中赋值为函数的写法：`name: function`、`name = (a) =>`、`exports.name = async x =>`。
         declaration(format!(
             r"(?:^|[^\w$])(?P<NAME>{escaped})\s*[:=]\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)"
         )),
         // 类中的方法 `name(a, b) {`，名字前可以有修饰词。
-        declaration(format!(
+        untyped_function(format!(
             r"^\s*(?:(?:public|private|protected|static|async|override|get|set)\s+)*(?P<NAME>{escaped})\s*\([^)]*\)\s*\{{"
         )),
         // 至少带一个修饰词的方法（Java、C#、C++）：`public static int name(`。
@@ -172,6 +220,10 @@ fn forms(name: &str, local: bool) -> Vec<(String, Form)> {
     all.extend([
         // Haskell 的类型签名 `name :: Int -> Int`。
         declaration(format!(r"^(?P<NAME>{escaped})\s+::\s")),
+        // Jai 声明：双冒号可以紧贴名字。限制右侧，避免把 C++ 的 `name::member` 当作定义。
+        declaration(format!(
+            r#"^\s*(?:using\s+)?(?P<NAME>{escaped})\s*::\s*(?:[(#"\d]|(?:struct|enum|enum_flags|union|interface)\b)"#
+        )),
         // Haskell 带参数的函数定义 `name x y = …`。
         declaration(format!(
             r"^(?P<NAME>{escaped})(?:\s+[a-z_][\w']*)+\s*=(?:[^=]|$)"
@@ -200,6 +252,18 @@ fn forms(name: &str, local: bool) -> Vec<(String, Form)> {
         (
             format!(
                 r"^\s*[\w<>\[\],.?*&:]+\s+[*&]*(?P<NAME>{escaped})\s*\([^;]*\)\s*(?:\{{|=>|throws\b|const\b|noexcept\b|override\b|->)"
+            ),
+            Form {
+                kind: Kind::Declaration,
+                check: Check::Statement,
+            },
+        ),
+        // 类型内没有方法体的方法声明（接口、抽象类、C++ 类）：`Token verify(String token);`。
+        // 形参为空，或第一个形参是「类型 名字」，以区别带实参的对象构造 `Guard guard(mutex);`。
+        (
+            format!(
+                r"^\s+{ty}\s+[*&]*(?P<NAME>{escaped})\s*\(\s*(?:\)|(?:(?:final|const|@\w+(?:\([^()]*\))?)\s+)*{ty}(?:\.\.\.)?\s+[*&]*\w+\s*[,)])[^;{{}}]*;\s*$",
+                ty = r"[A-Za-z_][\w.:]*(?:<[^;(){}=]*>)?(?:\[\])*[?*&]*",
             ),
             Form {
                 kind: Kind::Declaration,
@@ -393,13 +457,23 @@ impl Finder {
         self.matched(line).map(|(definition, _)| definition)
     }
 
-    /// 返回 `text` 第 `index` 行（内容为 `line`）中的定义。
+    /// 返回语言为 `language` 的 `text` 中第 `index` 行（内容为 `line`）的定义。
     ///
-    /// 多行枚举的成员必须位于 `enum` 块内；块内的 `NAME = 值,` 算声明而非赋值。
-    pub fn definition_at(&self, text: &Rope, index: usize, line: &str) -> Option<Definition> {
+    /// 多行枚举的成员必须位于 `enum` 块内；块内的 `NAME = 值,` 算声明而非赋值。不写返回类型的
+    /// 函数写法（`name(…) {`）在 C 和 Objective-C 中只在上一行是返回类型时算定义。
+    pub fn definition_at(
+        &self,
+        text: &Rope,
+        index: usize,
+        line: &str,
+        language: &Language,
+    ) -> Option<Definition> {
         let (mut definition, check) = self.matched(line)?;
         match (check, definition.kind) {
             (Check::Enumerator, _) => in_enum(text, index).then_some(definition),
+            (Check::UntypedFunction, _) if matches!(language.id, "c" | "objective-c") => {
+                (!definition.indented && return_type_above(text, index)).then_some(definition)
+            }
             (_, Kind::Assignment) if definition.indented && in_enum(text, index) => {
                 definition.kind = Kind::Declaration;
                 Some(definition)
@@ -421,7 +495,7 @@ impl Finder {
         let rejected = match form.check {
             Check::Statement => returns_nothing(before),
             Check::CDeclaration => not_a_type(before),
-            Check::None | Check::Enumerator => false,
+            Check::None | Check::UntypedFunction | Check::Enumerator => false,
         };
         if rejected {
             return None;
@@ -450,7 +524,7 @@ impl Finder {
             } else {
                 line.contains(&self.name)
             };
-            if contains && let Some(definition) = self.definition_at(text, i, &line) {
+            if contains && let Some(definition) = self.definition_at(text, i, &line, language) {
                 found.push((i, definition));
             }
         }
@@ -483,6 +557,22 @@ fn returns_nothing(before: &str) -> bool {
         .next()
         .unwrap_or("");
     NOT_RETURN_TYPES.contains(&word)
+}
+
+/// `text` 中第 `index` 行的上一行是否为单独成行的返回类型（`static int`、`struct node *`）：
+/// 顶格书写，不是预处理指令，不含 `;`、`=`、花括号，以名字或 `*` 结尾且最后一个单词不是
+/// 语句关键字。
+fn return_type_above(text: &Rope, index: usize) -> bool {
+    let Some(above) = index.checked_sub(1) else {
+        return false;
+    };
+    let content: String = text.line(above).chars().collect();
+    let code = content.split("//").next().unwrap_or_default().trim_end();
+    let first = code.chars().next();
+    first.is_some_and(|c| !c.is_whitespace() && c != '#')
+        && !code.contains([';', '=', '{', '}'])
+        && code.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '*')
+        && !returns_nothing(code)
 }
 
 /// 名字之前的部分 `before` 是否表明不是声明：最后一个单词是语句关键字（[`NOT_TYPES`]），或只有
@@ -542,6 +632,77 @@ pub(crate) fn in_enum(text: &Rope, line: usize) -> bool {
         }
     }
     false
+}
+
+/// 指代当前对象或当前类型的接收者：其后的成员定义在当前文件或其父类型中。
+const OWN_RECEIVERS: &[&str] = &["this", "self", "Self", "super", "base", "cls", "me"];
+
+/// 返回第 `line` 行 `col` 列（字符偏移，均从 0 起）处的名字 `name` 所属成员访问（`service.name`、
+/// `Type::name`、`ptr->name`）的接收者类型名；不是成员访问或无法推断时返回 `None`。
+///
+/// 接收者以大写字母开头时即为类型；否则取 `text` 中光标之前最近的声明或赋值（`Type service`、
+/// `service: Type`、`service = new Type(`），没有时取之后的第一处，只识别以大写字母开头的类型名。
+/// 接收者指代当前对象（`this`、`self` 等）时返回 `None`。
+pub fn receiver_type(text: &Rope, line: usize, col: usize, name: &str) -> Option<String> {
+    let content: Vec<char> = text.get_line(line)?.chars().collect();
+    let len = name.chars().count();
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    // 光标处名字的起点。
+    let start = (col.saturating_sub(len)..=col.min(content.len())).find(|&at| {
+        content
+            .get(at..at + len)
+            .is_some_and(|w| w.iter().copied().eq(name.chars()))
+            && !at.checked_sub(1).is_some_and(|k| is_name(content[k]))
+    })?;
+    let before = &content[..start];
+    let access = [".", "::", "->"].into_iter().find_map(|mark| {
+        let at = before.len().checked_sub(mark.len())?;
+        before[at..].iter().copied().eq(mark.chars()).then_some(at)
+    })?;
+    // `?.`、`!.` 中的 `?`、`!` 不属于接收者。
+    let end = match before[..access].last() {
+        Some('?' | '!') => access - 1,
+        _ => access,
+    };
+    let from = end
+        - before[..end]
+            .iter()
+            .rev()
+            .take_while(|&&c| is_name(c))
+            .count();
+    let receiver: String = before[from..end].iter().collect();
+    if receiver.is_empty() || OWN_RECEIVERS.contains(&receiver.as_str()) {
+        return None;
+    }
+    if receiver.starts_with(char::is_uppercase) {
+        return Some(receiver);
+    }
+    let escaped = regex::escape(&receiver);
+    let declared = Regex::new(&format!(
+        r"(?:\b(?P<a>[A-Z]\w*)(?:<[^;(){{}}=]*>)?(?:\[\])?[*&\s]+{escaped}\s*(?:[;=,)]|$)|\b{escaped}\s*:\s*(?:&\s*(?:mut\s+)?|\*)?(?:\w+(?:::|\.))*(?P<b>[A-Z]\w*)|\b{escaped}\s*:?=\s*(?:new\s+)?(?:\w+(?:::|\.))*(?P<c>[A-Z]\w*)\s*[(:{{<])"
+    ))
+    .ok()?;
+    let mut found = None;
+    for (index, slice) in text.lines().enumerate() {
+        if index > line && found.is_some() {
+            break;
+        }
+        let content = std::borrow::Cow::<str>::from(slice);
+        if let Some(caps) = declared.captures(&content) {
+            let kind = ["a", "b", "c"]
+                .into_iter()
+                .find_map(|group| caps.name(group));
+            found = kind.map(|m| m.as_str().to_owned()).or(found);
+        }
+    }
+    found
+}
+
+/// 判断路径 `path` 的文件名（不含扩展名）是否以类型 `type_name` 命名：相同时返回 `Some(true)`，
+/// 包含类型名（`LoginServiceImpl`、`DefaultLoginService`）时返回 `Some(false)`，无关时返回 `None`。
+pub fn named_after(path: &Path, type_name: &str) -> Option<bool> {
+    let stem = path.file_stem()?.to_string_lossy();
+    stem.contains(type_name).then(|| stem == type_name)
 }
 
 /// 返回各处定义的排序键，键越小越靠前。

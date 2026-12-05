@@ -46,6 +46,7 @@ settings-vim-yank-highlight = Vim Highlight on Yank
 settings-render-whitespace = Whitespace
 settings-render-whitespace-none = None
 settings-render-whitespace-selection = Selection
+settings-render-whitespace-leading = Leading
 settings-render-whitespace-trailing = Trailing
 settings-render-whitespace-all = All
 settings-whole-lines = Show Long Lines in Full

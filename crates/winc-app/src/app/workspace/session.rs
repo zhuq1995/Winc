@@ -13,6 +13,8 @@ pub enum StartAction {
     Open,
     /// 打开目录（`Ctrl+K Ctrl+O`）；只在选择器不能同时选文件和目录的平台上显示。
     OpenFolder,
+    /// 打开克隆仓库的对话框；只在 Git 模块开着时显示。
+    CloneRepository,
     /// 连接到 SSH 主机；只在远程模块开着时显示。
     Remote,
     /// 打开最近列表中的目录，参数为列表下标（从 0 起）。
@@ -313,12 +315,17 @@ impl App {
         self.remember_session();
     }
 
-    /// 记录当前目录的现场。
+    /// 记录当前目录的现场，以及各文件此刻的阅读位置（见 `State::places`）；没有打开目录时只记
+    /// 后者。
     ///
-    /// 内容包括：有路径且仍在磁盘上的标签、有备份的未保存内容、书签、折叠的块、大纲里收起的
-    /// 符号、各 PDF 文件的阅读位置，以及当前标签。
+    /// 现场的内容包括：有路径且仍在磁盘上的标签、有备份的未保存内容、书签、折叠的块、大纲里
+    /// 收起的符号，以及当前标签；现场的其他各项沿用状态文件中的记录。
     pub(in crate::app) fn remember_session(&mut self) {
+        let places = self.view_places_now();
         let Some(folder) = self.editor.root().map(Path::to_path_buf) else {
+            if !places.is_empty() {
+                self.update_state(|state| record_places(state, &places));
+            }
             return;
         };
 
@@ -345,9 +352,9 @@ impl App {
             .collect();
         let outline = self.outline_session(&folder);
         let folds = self.editor.all_folds().into_iter().collect();
-        let pdf_places = self.pdf_session(&folder);
-        let book_places = self.book_session(&folder);
+        let earlier = self.state.session_for(&folder).cloned().unwrap_or_default();
         self.update_state(|state| {
+            record_places(state, &places);
             state.set_session(Session {
                 folder,
                 tabs,
@@ -355,13 +362,21 @@ impl App {
                 bookmarks,
                 outline,
                 folds,
-                pdf_places,
-                book_places,
                 terminal,
                 run,
                 sidebar_hidden,
+                ..earlier
             });
         });
+    }
+
+    /// 返回本次运行中看过的各 PDF 和 EPUB 此刻的阅读位置；与已经记下的相同的不列出。
+    fn view_places_now(&self) -> Vec<(PathBuf, Option<(usize, f32)>)> {
+        self.pdf_places_now()
+            .into_iter()
+            .chain(self.book_places_now())
+            .filter(|(path, view)| self.state.place_of(path).unwrap_or_default().view != *view)
+            .collect()
     }
 
     /// 最近列表中的目录已不存在（删除、移动，或者外接磁盘未挂载）：从列表中移除并提示。
@@ -382,7 +397,7 @@ impl App {
             change(&mut self.state);
             return;
         };
-        let (state, result) = State::update(&path, change);
+        let (state, result) = State::update(&path, &self.state, change);
         self.state = state;
         if let Err(e) = result {
             eprintln!("winc: 无法记下最近打开的目录：{e}");
@@ -438,6 +453,9 @@ impl App {
             StartAction::NewFile => self.new_file(),
             StartAction::Open => self.pick(Pick::Open),
             StartAction::OpenFolder => self.pick(Pick::OpenFolder),
+            StartAction::CloneRepository => {
+                self.run_action(crate::keymap::Action::GitClone);
+            }
             StartAction::Remote => self.open_remote_picker(),
             StartAction::Language | StartAction::Theme => {
                 use crate::app::input::context_menu::{MenuTarget, menu_below};
@@ -484,5 +502,13 @@ impl App {
 
         self.set_hover(Hover::None);
         self.request_redraw();
+    }
+}
+
+/// 把各文件此刻的阅读位置 `places` 记入 `state`，最近用到的排在前面；`None` 表示在文档的开头，
+/// 去掉原有的记录。
+fn record_places(state: &mut State, places: &[(PathBuf, Option<(usize, f32)>)]) {
+    for (path, view) in places {
+        state.set_place(path, |place| place.view = *view);
     }
 }

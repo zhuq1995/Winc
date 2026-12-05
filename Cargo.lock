@@ -952,6 +952,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fontconfig"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d0e1eb4148faaf675053b7299bc5b4c041c8c0c724cf77844d6be8dd0ac5b9d"
+dependencies = [
+ "yeslogic-fontconfig-sys",
+]
+
+[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1911,7 +1920,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3135,6 +3144,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "png",
  "rfd",
  "ropey",
  "roxmltree",
@@ -3146,10 +3156,12 @@ dependencies = [
  "winc-config",
  "winc-core",
  "winc-editor",
+ "winc-emoji",
  "winc-i18n",
  "winc-preview",
  "winc-pty",
  "winc-render",
+ "winc-search",
  "winc-syntax",
  "winc-typeset",
  "winc-version",
@@ -3166,6 +3178,7 @@ name = "winc-backend"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3184,6 +3197,7 @@ dependencies = [
  "ropey",
  "unicode-segmentation",
  "unicode-width",
+ "winc-emoji",
 ]
 
 [[package]]
@@ -3199,15 +3213,20 @@ dependencies = [
  "notify",
  "png",
  "regex",
- "regex-syntax",
  "ropey",
  "winc-backend",
  "winc-config",
  "winc-core",
  "winc-i18n",
+ "winc-lsp",
  "winc-preview",
+ "winc-search",
  "winc-syntax",
 ]
+
+[[package]]
+name = "winc-emoji"
+version = "0.0.0"
 
 [[package]]
 name = "winc-i18n"
@@ -3217,6 +3236,17 @@ dependencies = [
  "fluent-syntax",
  "sys-locale",
  "unic-langid",
+]
+
+[[package]]
+name = "winc-lsp"
+version = "0.0.0"
+dependencies = [
+ "globset",
+ "libc",
+ "notify",
+ "ropey",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3246,6 +3276,7 @@ dependencies = [
  "libc",
  "unicode-width",
  "vte",
+ "winc-emoji",
  "winc-version",
  "windows-sys 0.59.0",
 ]
@@ -3254,6 +3285,7 @@ dependencies = [
 name = "winc-render"
 version = "0.0.0"
 dependencies = [
+ "fontconfig",
  "libc",
  "memmap2",
  "objc2 0.6.5",
@@ -3264,7 +3296,24 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "softbuffer",
  "swash",
+ "winc-emoji",
+ "windows-sys 0.59.0",
  "winit",
+ "yeslogic-fontconfig-sys",
+]
+
+[[package]]
+name = "winc-search"
+version = "0.0.0"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "fancy-regex",
+ "ignore",
+ "memchr",
+ "regex",
+ "winc-backend",
+ "winc-core",
 ]
 
 [[package]]
@@ -3272,6 +3321,7 @@ name = "winc-server"
 version = "0.0.0"
 dependencies = [
  "winc-backend",
+ "winc-search",
  "winc-watch",
 ]
 
@@ -3279,6 +3329,9 @@ dependencies = [
 name = "winc-syntax"
 version = "0.0.0"
 dependencies = [
+ "memchr",
+ "miniz_oxide 0.9.1",
+ "regex-automata",
  "ropey",
  "winc-core",
 ]
@@ -3287,6 +3340,7 @@ dependencies = [
 name = "winc-typeset"
 version = "0.0.0"
 dependencies = [
+ "winc-emoji",
  "winc-i18n",
  "winc-preview",
  "winc-render",
@@ -3312,6 +3366,7 @@ name = "winc-watch"
 version = "0.0.0"
 dependencies = [
  "notify",
+ "winc-backend",
  "winc-config",
 ]
 
@@ -3736,9 +3791,12 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "png",
+ "regex-automata",
  "winc-config",
  "winc-preview",
+ "winc-syntax",
  "winc-version",
  "winc-vim",
 ]
@@ -3748,6 +3806,17 @@ name = "yazi"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e01738255b5a16e78bbb83e7fbba0a1e7dd506905cfc53f4622d89015a03fbb5"
+
+[[package]]
+name = "yeslogic-fontconfig-sys"
+version = "6.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d8b8abf912b9a29ff112e1671c97c33636903d13a69712037190e6805af4f76"
+dependencies = [
+ "dlib",
+ "once_cell",
+ "pkg-config",
+]
 
 [[package]]
 name = "zbus"

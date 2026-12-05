@@ -55,6 +55,8 @@ preview-svg-missing-text-path = text on paths
 ## Markdown preview
 
 preview-markdown-image-alt = Image
+preview-markdown-diagram-expand = Show All
+preview-markdown-diagram-collapse = Show Less
 preview-markdown-code-copied = Copied code
 preview-markdown-heading-not-found = This heading isn’t in the document
 preview-markdown-toc-pin = Pin Heading List
@@ -115,5 +117,7 @@ preview-pdf-zoom = PDF zoom { $zoom }%
 preview-picture-zoom = Image zoom { $zoom }%
 preview-pdf-encrypted = Encrypted PDFs can’t be previewed
 preview-pdf-empty = The PDF has no pages
+preview-pdf-too-large = The file is too large
+preview-pdf-not-regular-file = Not a regular file
 preview-pdf-render-failed = The page couldn’t be rendered
 preview-pdf-render-failed-code = The page couldn’t be rendered (error { $code })

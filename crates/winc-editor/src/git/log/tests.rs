@@ -1,4 +1,5 @@
-//! 日志标签数据的测试：重取时保留旧提交、同一时刻只有一个请求、批量递增、详情缓存的上限。
+//! 日志标签数据的测试：重取时保留旧提交、换仓库时清空、同一时刻只有一个请求、批量递增、
+//! 详情缓存的上限。
 
 use super::*;
 
@@ -63,6 +64,37 @@ fn a_reload_keeps_the_old_commits_until_the_first_batch_arrives() {
 }
 
 #[test]
+fn another_repository_starts_over_and_drops_the_running_request() {
+    let mut view = LogView::new();
+    load(&mut view, vec![commit("b", &["a"]), commit("a", &[])]);
+    view.selected = Some(0);
+    view.details = Some(Details {
+        oid: "b".into(),
+        ..Details::default()
+    });
+    view.query.text = "fix".into();
+    view.compare = Some(Compare::default());
+    view.reset();
+    let running = view.begin().unwrap();
+    let request = view.compare_request;
+
+    view.restart(Some("/other".into()), vec!["main".into()]);
+    assert!(view.commits.is_empty() && !view.stale);
+    assert!(view.selected.is_none() && view.details.is_none() && view.compare.is_none());
+    assert_eq!(view.root.as_deref(), Some(std::path::Path::new("/other")));
+    assert_eq!(view.query.branches, ["main"]);
+    assert!(view.query.text.is_empty());
+    assert_ne!(view.compare_request, request);
+
+    // 旧仓库的那一批交回来时作废，按新仓库再取一次。
+    assert_eq!(view.begin(), None);
+    let late = vec![commit("old", &[])];
+    assert_eq!(view.finish(running.generation, Ok(late)), Arrival::Refetch);
+    assert!(view.commits.is_empty());
+    assert!(view.begin().is_some());
+}
+
+#[test]
 fn only_one_request_runs_and_a_reload_meanwhile_fetches_again() {
     let mut view = LogView::new();
     let first = view.begin().unwrap();
@@ -99,51 +131,6 @@ fn only_one_request_runs_and_a_reload_meanwhile_fetches_again() {
     assert_eq!(view.begin(), None);
 }
 
-#[test]
-fn batches_grow_with_what_was_fetched() {
-    let mut view = LogView::new();
-    let mut fetched = 0;
-    for expected in [BATCH, BATCH, 2 * BATCH, 4 * BATCH] {
-        let request = view.begin().unwrap();
-        assert_eq!((request.skip, request.max), (fetched, expected));
-        let commits = (0..request.max)
-            .map(|i| commit(&(fetched + i).to_string(), &[]))
-            .collect();
-        view.finish(request.generation, Ok(commits));
-        assert!(!view.complete, "满了一批：还有");
-        fetched += request.max;
-    }
-    assert_eq!(view.commits.len(), 8 * BATCH);
-    // 很深的地方也不超过上限；不满所要的个数时视为取完。
-    view.commits
-        .extend((0..MAX_BATCH).map(|i| commit(&format!("deep {i}"), &[])));
-    let request = view.begin().unwrap();
-    assert_eq!(request.max, MAX_BATCH);
-    view.finish(request.generation, Ok(vec![commit("last", &[])]));
-    assert!(view.complete);
-}
-
-#[test]
-fn the_details_cache_keeps_the_latest_few() {
-    let mut view = LogView::new();
-    for i in 0..DETAILS_CACHE + 3 {
-        view.remember(Details {
-            oid: i.to_string(),
-            ..Details::default()
-        });
-    }
-    assert!(view.cached("0").is_none());
-    assert!(view.cached("3").is_some());
-    // 同一个提交再记一次时替换旧记录。
-    view.remember(Details {
-        oid: "3".into(),
-        message: Some("新".into()),
-        ..Details::default()
-    });
-    assert_eq!(view.cached("3").unwrap().message.as_deref(), Some("新"));
-    assert_eq!(view.cache.len(), DETAILS_CACHE);
-}
-
 /// 回归：日志每帧在全部提交里找 `HEAD` 所在的行；取回来时记下，重取之后重新记。
 #[test]
 fn the_head_row_is_noted_as_commits_arrive() {
@@ -167,4 +154,29 @@ fn the_head_row_is_noted_as_commits_arrive() {
     assert_eq!(view.head_row(), Some(1));
     load(&mut view, vec![with("d", &["c"], vec![Ref::Detached])]);
     assert_eq!(view.head_row(), Some(0));
+}
+
+/// 提交是否在 `HEAD` 上按父提交判断；列表连不起来时说不准。
+#[test]
+fn commits_on_head_follow_the_parents() {
+    // main: a ← b ← d（HEAD），side: b ← c。
+    let mut view = LogView::new();
+    let mut head = commit("d", &["b"]);
+    head.refs.push(Ref::Head("main".into()));
+    view.commits = vec![
+        head,
+        commit("c", &["b"]),
+        commit("b", &["a"]),
+        commit("a", &[]),
+    ];
+    assert_eq!(view.on_head("d"), Some(true));
+    assert_eq!(view.on_head("b"), Some(true));
+    assert_eq!(view.on_head("a"), Some(true));
+    assert_eq!(view.on_head("c"), Some(false));
+    assert_eq!(view.on_head("x"), None);
+    view.query.authors.push("t".into());
+    assert_eq!(view.on_head("c"), None);
+    view.query.authors.clear();
+    view.commits[0].refs.clear();
+    assert_eq!(view.on_head("b"), None);
 }

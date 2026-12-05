@@ -1050,7 +1050,8 @@ fn the_editable_side_of_a_diff_takes_vim_keys() {
         DiffSide::new("worktree", "one\ntwo\nthree\n", path, language),
     );
     view.editing = true;
-    app.editor.show_diff_in(None, "vim.txt (worktree)", view);
+    app.editor
+        .show_diff_in(None, "vim.txt (worktree)", view, None);
     app.focus = Focus::Editor;
     paint(&mut app);
     let source_text = |app: &App| {

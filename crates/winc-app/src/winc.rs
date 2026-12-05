@@ -970,7 +970,7 @@ impl Winc {
             .filter(|slot| reopen && Some(slot.key) != active)
             .filter_map(|slot| slot.app.editor.root().map(Path::to_path_buf))
             .collect();
-        let (_, result) = State::update(&path, |state| state.others = others);
+        let (_, result) = State::update(&path, &State::default(), |state| state.others = others);
         if let Err(e) = result {
             eprintln!("winc: 无法记下开着的窗口：{e}");
         }

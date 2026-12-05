@@ -76,6 +76,13 @@ impl Terminal {
         }
     }
 
+    /// 取走上次调用以来重复序列（`CSI b`）写入的格数。
+    ///
+    /// 这种序列几个字节就能写满一屏：调用方把格数和字节数一样计入每一轮的工作量。
+    pub fn take_work(&mut self) -> usize {
+        std::mem::take(&mut self.emu.repeated)
+    }
+
     /// 处理程序输出的字节。
     ///
     /// OSC 超过 `MAX_OSC` 时截断：已交给 `vte` 的部分用 CAN 结束，各 OSC 按自身的上限丢弃；剩余
@@ -120,7 +127,7 @@ impl Terminal {
                     }
                     self.parser.advance(&mut self.emu, &bytes[..take]);
                     bytes = &bytes[take..];
-                    // 结束符照常交给 `vte`：ESC 也可能是下一个序列的开头。
+                    // 结束符仍然交给 `vte`：ESC 也可能是下一个序列的开头。
                     self.osc = match end {
                         Some(_) if len + take > SHRINK_OSC && bytes[0] == ESC => {
                             self.parser.advance(&mut self.emu, &bytes[..1]);
@@ -448,6 +455,8 @@ struct Emulator {
     history_erased: bool,
     /// 上一次清屏时移入回滚缓冲的行；之后有其他行滚入回滚缓冲时清除。
     last_kept: Option<Vec<Row>>,
+    /// 最近一次清屏时回滚缓冲末尾的绝对行号：此前的行已被清出屏幕，改尺寸时不拉回屏幕。
+    cleared: u64,
     /// 当前画笔，写入字符时使用。
     pen: Style,
     /// 滚动区域的首末行 `top..bottom`。
@@ -463,10 +472,10 @@ struct Emulator {
     modes: Modes,
     /// 光标是否显示（DECTCEM）。
     cursor_visible: bool,
-    /// 光标形状（DECSCUSR）。
-    shape: CursorShape,
-    /// 程序是否要求光标闪烁。
-    blink: bool,
+    /// 程序指定的光标形状（DECSCUSR）。
+    shape: Option<CursorShape>,
+    /// 程序指定的光标闪烁状态。
+    blink: Option<bool>,
     /// 制表位，每列一项，`true` 表示该列是制表位。
     tabs: Vec<bool>,
     /// G0、G1 是否切换到 DEC 制图字符集（框线字符）。
@@ -475,6 +484,8 @@ struct Emulator {
     shift_out: bool,
     /// 最后写入的字符，供 `CSI b`（REP）重复。
     last_char: Option<char>,
+    /// 重复序列写入、还没有被 [`Terminal::take_work`] 取走的格数。
+    repeated: usize,
     /// 前面写入的字符组成的 emoji 字素簇；移动光标等控制序列之后重新开始。
     cluster: width::Cluster,
     /// 程序是否要求在明暗主题变化时收到通知（模式 2031）。
@@ -501,6 +512,14 @@ struct Emulator {
     blocks: Blocks,
     /// shell 集成脚本附带的随机数（OSC 133 `C` 的 `nonce=`）；为 `None` 时不记录命令行。
     nonce: Option<String>,
+    /// 集成脚本是否声明结束标记附带随机数（OSC 133 `A` 的 `signed=1`）。
+    signed_end: bool,
+    /// 正在运行的命令是否由附带有效随机数的 `C` 开始。
+    verified: bool,
+    /// 程序设置的窗口标题。
+    title: String,
+    /// 程序保存的窗口标题（`CSI 22 t`），供退出时恢复（`CSI 23 t`）。
+    titles: Vec<String>,
 }
 
 impl Emulator {
@@ -514,6 +533,7 @@ impl Emulator {
             history: History::new(scrollback),
             history_erased: false,
             last_kept: None,
+            cleared: 0,
             pen: Style::default(),
             top: 0,
             bottom: rows,
@@ -522,12 +542,13 @@ impl Emulator {
             insert: false,
             modes: Modes(Modes::ALT_SCROLL),
             cursor_visible: true,
-            shape: CursorShape::Block,
-            blink: true,
+            shape: None,
+            blink: None,
             tabs: Vec::new(),
             charsets: [false; 2],
             shift_out: false,
             last_char: None,
+            repeated: 0,
             cluster: width::Cluster::None,
             scheme_reports: false,
             links: Links::default(),
@@ -541,6 +562,10 @@ impl Emulator {
             responses: Vec::new(),
             blocks: Blocks::default(),
             nonce: None,
+            signed_end: false,
+            verified: false,
+            title: String::new(),
+            titles: Vec::new(),
         };
         emu.reset_tabs();
         emu.damage.clear(rows);
@@ -660,6 +685,7 @@ impl Emulator {
             modes: state.1,
             keyboard: state.2,
             history: state.3,
+            cleared: self.cleared,
         };
         self.damage.clear(self.rows);
         self.sent = Some(state);

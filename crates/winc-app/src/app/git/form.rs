@@ -909,7 +909,7 @@ impl App {
             };
             let read = tool
                 .ok()
-                .map(|git| git.outgoing(&root, target, PUSH_PREVIEW));
+                .map(|git| git.outgoing(&root, target, "HEAD", PUSH_PREVIEW));
             let (subjects, total) = read.and_then(Result::ok).unwrap_or_default();
             let read = Some((wanted.clone(), subjects, total));
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = read;

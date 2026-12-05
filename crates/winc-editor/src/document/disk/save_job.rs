@@ -1,11 +1,8 @@
-//! 在后台保存：大文件按片段整个写出需要数秒，远端主机上的文件要等待网络，在界面线程上写
-//! 会阻塞事件循环。
+//! 在后台保存：大文件按片段整个写出需要数秒，远端文件要等待网络，不能在界面线程上写。
 //!
-//! 大文件：
-//! 发起时复制片段表（[`LargeText::try_clone`]，与原文件共用，不复制内容），后台按这份片段表写出
-//! 并替换原文件，界面线程上可以继续编辑。写完时期间没有再改就改为引用刚写好的文件，旧文件占的
-//! 磁盘空间随之释放；期间又改过则继续引用原文件，原文件已被改名替换，但打开着的文件句柄仍指向
-//! 原来的内容。
+//! 大文件：发起时复制片段表（[`LargeText::try_clone`]，与原文件共用，不复制内容），后台按这份
+//! 片段表写出并替换原文件，界面线程上可以继续编辑。写完时期间没有再改就改为引用刚写好的文件；
+//! 期间又改过则继续引用原文件（已被改名替换，打开着的文件句柄仍指向原来的内容）。
 //!
 //! 远端主机上的普通文档：发起时复制文本（与文档共用，不复制内容），后台先确认远端的文件自上次
 //! 读写后没有被其他程序修改，再写出。界面线程上不能等待远端的应答，这项检查因此放在这里。
@@ -37,6 +34,8 @@ enum Snapshot {
         rope: Rope,
         encoding: Encoding,
         known: (Option<Stamp>, u64),
+        /// 按 Unicode 转义保存时各行原来的写法。
+        origin: Option<std::sync::Arc<super::charset::EscapeOrigin>>,
     },
 }
 
@@ -48,6 +47,42 @@ pub struct Saved {
     result: io::Result<Written>,
     /// 文件已被其他程序修改而没有写入时，文件当前的修改时间和大小。
     changed: Option<(Option<Stamp>, u64)>,
+}
+
+/// 交给另一个进程写出的保存（以管理员身份写入），由 [`Document::begin_handed_save`] 创建：内容已
+/// 按文档的编码写进一个临时文件，那个进程把它写进 [`HandedSave::target`]。
+pub struct HandedSave {
+    path: PathBuf,
+    target: PathBuf,
+    version: u64,
+    revision: u64,
+}
+
+impl HandedSave {
+    /// 要写入的文件：路径是符号链接时为链接指向的文件。
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// 那个进程写完，结果为 `result`：读取文件此刻的状态，得到交给 [`Document::finish_save`] 的
+    /// 结果。在后台线程上调用。
+    pub fn finish(self, result: io::Result<()>) -> Saved {
+        let result = result.and_then(|()| {
+            let metadata = winc_backend::fs::metadata(&self.target)?;
+            Ok(Written {
+                fresh: None,
+                mtime: metadata.modified,
+                len: metadata.len,
+            })
+        });
+        Saved {
+            path: self.path,
+            version: self.version,
+            revision: self.revision,
+            result,
+            changed: None,
+        }
+    }
 }
 
 /// 写好的文件。
@@ -79,6 +114,7 @@ impl SaveJob {
                 rope,
                 encoding,
                 known,
+                origin,
             } => {
                 let found = winc_backend::fs::metadata(&self.target).ok();
                 let found = found.map(|metadata| (metadata.modified, metadata.len));
@@ -86,7 +122,8 @@ impl SaveJob {
                     changed = found;
                     Err(io::Error::other(t!("editor-original-changed")))
                 } else {
-                    write_rope(&self.target, rope, *encoding).map(|written| Written {
+                    let origin = origin.as_deref();
+                    write_rope(&self.target, rope, *encoding, origin).map(|written| Written {
                         fresh: None,
                         mtime: written.modified,
                         len: written.len,
@@ -121,7 +158,7 @@ impl Document {
                 t!("editor-file-no-path"),
             ));
         };
-        if let Some(reason) = self.readonly_reason() {
+        if let Some(reason) = self.unwritable_reason() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
         }
         let text = match &self.text {
@@ -130,6 +167,7 @@ impl Document {
                 rope: rope.clone(),
                 encoding: self.encoding,
                 known: (self.disk_mtime, self.disk_len),
+                origin: self.escape_origin.clone(),
             },
             Content::Large(large) if large.original_changed() => {
                 return Err(io::Error::other(t!("editor-original-changed")));
@@ -146,6 +184,34 @@ impl Document {
             version: self.history.seal(),
             revision: self.revision,
         }))
+    }
+
+    /// 发起交给另一个进程的保存：把内容按当前的编码写到 `copy`，返回之后用的 [`HandedSave`]。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Document::save`] 相同：没有路径、只读、内容无法按当前的编码写出，或写 `copy` 失败。
+    /// 大文件不交给其他进程：片段引用原文件的字节范围，那个进程原地写入后就对不上了。
+    pub fn begin_handed_save(&mut self, copy: &Path) -> io::Result<HandedSave> {
+        if self.is_large() {
+            return Err(io::Error::other(t!("editor-large-handed-save")));
+        }
+        let Some(path) = self.path.clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("editor-file-no-path"),
+            ));
+        };
+        if let Some(reason) = self.unwritable_reason() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        self.write_copy(copy)?;
+        Ok(HandedSave {
+            target: winc_config::files::canonicalize(&path).unwrap_or_else(|_| path.clone()),
+            path,
+            version: self.history.seal(),
+            revision: self.revision,
+        })
     }
 
     /// 收下后台保存的结果：把发起时的版本记为已保存，记下磁盘文件的当前状态，清除冲突标记。

@@ -44,13 +44,13 @@ pub(crate) struct Extra {
 
 /// 光标撤销（`⌘U`）最多记下的选区状态个数（个）。
 ///
-/// 经验值：足以覆盖一段连续的光标移动，同时限制内存占用。
+/// 取自调参：足以覆盖一段连续的光标移动，同时限制内存占用。
 const CURSOR_HISTORY: usize = 50;
 
 /// 最多的选区数（个）：超过时只保留其中包含主选区的 [`MAX_CURSORS`] 个。
 ///
 /// 每个选区都要单独执行编辑命令、记入撤销记录；全选后在两千万行的文件上放行尾光标会生成
-/// 两千万个选区，占用数 GB 内存。经验值，与查找结果的上限 [`MAX_MATCHES`] 相同。
+/// 两千万个选区，占用数 GB 内存。取值与查找结果的上限 [`MAX_MATCHES`] 相同。
 pub const MAX_CURSORS: usize = 10_000;
 
 /// 光标撤销记下的一组选区：全部选区、主选区的下标和记录时文档的 `revision`。
@@ -376,6 +376,23 @@ impl Document {
         self.select_columns(anchor, head, tab_width);
     }
 
+    /// 返回当前列选择的起点（行号，显示列），用于继续框选或从鼠标处框出一列。
+    ///
+    /// 若当前主选区与上次记录的列选择一致且文本未改动，取上次的起点；否则取当前主选区锚点对应的（行，显示列）。
+    pub fn column_anchor(&self, tab_width: usize) -> (usize, usize) {
+        let current = self
+            .cursor_memory
+            .column
+            .filter(|b| b.primary == self.selection && b.revision == self.revision);
+        match current {
+            Some(b) => b.anchor,
+            None => {
+                let (line, col) = self.text.pos_to_line_col(self.selection.anchor);
+                (line, self.col_to_cell(line, col, tab_width))
+            }
+        }
+    }
+
     /// `⌥` 单击：在位置 `pos`（`char` 偏移）处添加一个光标，成为主选区；`pos` 落在已有的某个
     /// 选区上（含两端）且不止一个选区时，改为移除该选区。
     pub fn toggle_cursor(&mut self, pos: usize) {
@@ -592,9 +609,15 @@ impl Document {
     }
 
     /// 在多个选区上执行 `command`；调用方已确认有多个选区、命令不是撤销或重做。
-    pub(crate) fn execute_each(&mut self, command: Command, page_lines: usize, tab_width: usize) {
+    pub(crate) fn execute_each(
+        &mut self,
+        command: Command,
+        page_lines: usize,
+        tab_width: usize,
+        auto_pairs: winc_config::AutoPairs,
+    ) {
         if command.is_edit() {
-            self.edit_each(command, tab_width);
+            self.edit_each(command, tab_width, auto_pairs);
             return;
         }
 
@@ -607,7 +630,7 @@ impl Document {
         for (selection, goal) in all.into_iter().zip(goals) {
             self.selection = selection;
             self.goal_cell = goal;
-            self.execute_one(command.clone(), page_lines, tab_width);
+            self.execute_one(command.clone(), page_lines, tab_width, auto_pairs);
             moved.push(self.selection);
             moved_goals.push(self.goal_cell);
         }
@@ -616,7 +639,13 @@ impl Document {
     }
 
     /// 在每个选区（或每组行）上执行编辑命令 `command`，全部修改合成一个撤销单元。
-    fn edit_each(&mut self, command: Command, tab_width: usize) {
+    fn edit_each(
+        &mut self,
+        command: Command,
+        tab_width: usize,
+        auto_pairs: winc_config::AutoPairs,
+    ) {
+        self.keep_provisional_for_command();
         let (all, primary) = self.selections();
         let scope = scope_of(&command, &all);
         let command = match command {
@@ -663,7 +692,7 @@ impl Document {
                 }
                 None => &command,
             };
-            let Some(transaction) = self.transaction(command, tab_width) else {
+            let Some(transaction) = self.transaction(command, tab_width, auto_pairs) else {
                 continue;
             };
             transaction.apply(&mut Tracked {
@@ -672,6 +701,8 @@ impl Document {
                 bookmarks: &mut self.bookmarks,
                 whole: &mut self.whole,
                 marks: &mut self.marks,
+                parked: &mut self.parked,
+                lsp: &mut self.lsp,
             });
             typing &= transaction.kind == EditKind::Typing;
             first = first.min(transaction.first_offset());

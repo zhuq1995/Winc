@@ -17,7 +17,7 @@ use super::{Cx, Flow, Item, Para, Span};
 
 /// 清理前允许保留的旧条目数（条）。
 ///
-/// 缓存条目超过当前排版使用的条目数加上该值时清理。每条平均约 0.6 KB（经验值），旧条目
+/// 缓存条目超过当前排版使用的条目数加上该值时清理。每条平均约 0.6 KB（观测值），旧条目
 /// 最多占用约 0.6 MB。
 const SLACK: usize = 1024;
 
@@ -81,6 +81,11 @@ impl Memo {
         if self.len() <= count * 2 + SLACK {
             return;
         }
+        self.keep_only(live);
+    }
+
+    /// 只保留 `live` 中的条目，释放其余条目占用的内存。
+    pub fn keep_only<'a>(&mut self, live: impl Iterator<Item = &'a [u64]>) {
         let live: HashSet<u64> = live.flatten().copied().collect();
         self.flows.retain(|k, _| live.contains(k));
         self.lines.retain(|k, _| live.contains(k));

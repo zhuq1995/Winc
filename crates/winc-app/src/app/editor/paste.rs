@@ -121,15 +121,18 @@ impl App {
         };
 
         let root = self.editor.root().map(Path::to_path_buf);
+        // 图片复制到文档所在的目录：没有图片目录设置，来源目录和目标目录相同。
         let targets = match &doc_dir {
-            Some(dir) => match paste::bring_images(dir, root.as_deref(), files) {
+            Some(dir) => match paste::bring_images(dir, dir, root.as_deref(), files) {
                 Ok(targets) => targets,
-                Err(CopyError { path, error }) => {
+                Err(CopyError { path, error, done }) => {
                     self.notify(t!(
                         "editor-paste-copy-failed",
                         name = display_name(&path),
                         error = error.to_string()
                     ));
+                    // 失败之前已复制的图片保留在磁盘上，同样刷新显示。
+                    self.files_created(done.into_iter().filter(|t| !files.contains(t)).collect());
                     return;
                 }
             },
@@ -165,7 +168,12 @@ impl App {
             return;
         }
 
-        match paste::save_image(&dir, png) {
+        let Some(doc) = self.editor.active().and_then(|d| d.path.clone()) else {
+            return;
+        };
+        // 图片名取默认的 `image.png`：没有 `markdown.imageName` 设置时不取日期。
+        let name = paste::image_name(&doc, None, String::new);
+        match paste::save_image(&dir, &name, png) {
             Ok(path) => {
                 let root = self.editor.root().map(Path::to_path_buf);
                 let snippet =
@@ -225,13 +233,15 @@ impl App {
             let remote = winc_backend::is_remote(&dir)
                 || files.iter().any(|path| winc_backend::is_remote(path));
             let copy = move |copying: &winc_editor::Copying| {
-                paste::copy_into(&files, &dir, copying).map_err(|CopyError { path, error }| {
-                    t!(
-                        "editor-paste-failed",
-                        name = display_name(&path),
-                        error = error.to_string()
-                    )
-                })
+                paste::copy_into(&files, &dir, copying).map_err(
+                    |CopyError { path, error, .. }| {
+                        t!(
+                            "editor-paste-failed",
+                            name = display_name(&path),
+                            error = error.to_string()
+                        )
+                    },
+                )
             };
             if let Some(result) = self.spawn_copy(remote, copy, UserEvent::Pasted) {
                 self.pasted_into_tree(result);

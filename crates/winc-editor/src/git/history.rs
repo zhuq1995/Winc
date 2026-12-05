@@ -91,14 +91,20 @@ impl Git {
         }
         // 选项都在前面，最后是从哪些提交往回走、看哪个文件。分支名前面加 `--end-of-options`：
         // 叫 `-x` 的分支也不会被当成选项。
-        match (query.branches.as_slice(), &query.path) {
-            ([], Some(_)) => {
+        match (query.branches.as_slice(), query.branch_scope, &query.path) {
+            ([], BranchScope::All, Some(_)) => {
                 command.arg("HEAD");
             }
-            ([], None) => {
+            ([], BranchScope::All, None) => {
                 command.args(["--exclude=refs/stash", "--all"]);
             }
-            (branches, _) => {
+            ([], BranchScope::Local, _) => {
+                command.arg("--branches");
+            }
+            ([], BranchScope::Remote, _) => {
+                command.arg("--remotes");
+            }
+            (branches, _, _) => {
                 command.arg("--end-of-options").args(branches);
             }
         }
@@ -261,10 +267,41 @@ impl Git {
             return Ok(true);
         }
         // 分离的 `HEAD` 不是引用，单独判断。
+        Ok(self.is_ancestor(root, oid, "HEAD", cancel))
+    }
+
+    /// 提交 `ancestor` 是否为 `descendant` 的祖先（或同一个提交）；查询失败时视为不是。
+    ///
+    /// 两者须为完整的提交号或 `HEAD`：不以 `-` 开头，不会被当成选项。
+    pub fn is_ancestor(
+        &self,
+        root: &Path,
+        ancestor: &str,
+        descendant: &str,
+        cancel: &Cancel,
+    ) -> bool {
         let mut command = self.command(root);
-        // 完整的十六进制提交号不以 `-` 开头，不会被当成选项。
-        command.args(["merge-base", "--is-ancestor", oid, "HEAD"]);
-        Ok(self.run(&mut command, SHOW_TIMEOUT, cancel).is_ok())
+        command.args(["merge-base", "--is-ancestor", ancestor, descendant]);
+        self.run(&mut command, SHOW_TIMEOUT, cancel).is_ok()
+    }
+
+    /// 返回 `tip` 相对 `base` 落后和领先的提交数；`git` 运行失败时返回 `None`。
+    ///
+    /// 两者须为完整的引用名、提交号或 `HEAD`：不以 `-` 开头，不会被当成选项。
+    pub fn divergence(
+        &self,
+        root: &Path,
+        base: &str,
+        tip: &str,
+        cancel: &Cancel,
+    ) -> Option<(u32, u32)> {
+        let mut command = self.command(root);
+        command.args(["rev-list", "--left-right", "--count"]);
+        command.arg(format!("{base}...{tip}"));
+        let stdout = self.run(&mut command, SHOW_TIMEOUT, cancel).ok()?;
+        let text = String::from_utf8_lossy(&stdout);
+        let mut counts = text.split_whitespace().map(str::parse::<u32>);
+        Some((counts.next()?.ok()?, counts.next()?.ok()?))
     }
 
     /// 储藏列表，最新的在前。
@@ -322,6 +359,27 @@ impl Git {
         self.operate(root, &["stash", verb, "--end-of-options", &stash.name])
     }
 
+    /// 删除确认时列出的储藏。按当前储藏编号从大到小删除，避免前一次删除改变后续编号。
+    ///
+    /// # Errors
+    ///
+    /// 列表读取或删除失败时返回 Git 的说明。
+    pub fn drop_stashes(&self, root: &Path, oids: &[String]) -> Result<String, String> {
+        let stashes = self.stashes(root, &Cancel::default())?;
+        if !oids.is_empty() && stashes.iter().map(|s| &s.oid).eq(oids) {
+            self.operate(root, &["stash", "clear"])?;
+        } else {
+            for stash in stashes
+                .iter()
+                .rev()
+                .filter(|stash| oids.contains(&stash.oid))
+            {
+                self.operate(root, &["stash", "drop", "--end-of-options", &stash.name])?;
+            }
+        }
+        Ok(String::new())
+    }
+
     /// 逐行追溯：返回每一行最后是哪次提交改的。
     ///
     /// `contents` 是编辑器里该文件当前的内容（含未保存的修改），改过还没提交的行算「未提交」。
@@ -337,21 +395,46 @@ impl Git {
         contents: Vec<u8>,
         cancel: &Cancel,
     ) -> Result<Blame, String> {
+        self.run_blame(root, path, (&["--contents", "-"], contents), cancel)
+    }
+
+    /// 逐行追溯提交 `rev` 中的文件 `path`：差异里历史版本的一侧。
+    ///
+    /// # Errors
+    ///
+    /// `git` 运行失败（该提交中没有这个文件）时返回原因。
+    pub fn blame_revision(
+        &self,
+        root: &Path,
+        path: &Path,
+        rev: &str,
+        cancel: &Cancel,
+    ) -> Result<Blame, String> {
+        // `git blame` 不认 `--end-of-options`：以 `-` 开头的不当作版本。
+        if rev.starts_with('-') {
+            return Err(rev.to_owned());
+        }
+        self.run_blame(root, path, (&[rev], Vec::new()), cancel)
+    }
+
+    /// 运行 `git blame`：`args` 是写在路径之前的参数（内容来源或版本），`input` 是标准输入。
+    fn run_blame(
+        &self,
+        root: &Path,
+        path: &Path,
+        (args, input): (&[&str], Vec<u8>),
+        cancel: &Cancel,
+    ) -> Result<Blame, String> {
         let relative = slash_path(root, path)?;
         let mut command = self.command(root);
         command
             // 不使用 textconv：转换后的行与编辑器中的行不对应，转换命令也来自仓库的配置。
-            .args([
-                "blame",
-                "--no-textconv",
-                "--porcelain",
-                "--contents",
-                "-",
-                "--",
-            ])
+            .args(["blame", "--no-textconv", "--porcelain"])
+            .args(args)
+            .arg("--")
             .arg(relative)
             .stderr(Stdio::piped());
-        match process::run(&mut command, contents, LOG_TIMEOUT, cancel) {
+        match process::run(&mut command, input, LOG_TIMEOUT, cancel) {
             Ok(output) if output.status.success() => {
                 Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
             }
@@ -441,8 +524,30 @@ impl Git {
             Ok(output) if output.status.code() == Some(128) && absent(&output.stderr, rev) => {
                 Ok(None)
             }
+            Ok(output)
+                if output.status.code() == Some(128)
+                    && unnamed(&output.stderr, rev)
+                    && self.has_version(root, rev, cancel) =>
+            {
+                Ok(None)
+            }
             Ok(output) => Err(failure(&output.stderr)),
             Err(e) => Err(describe(&e)),
         }
+    }
+
+    /// 版本 `rev` 是否存在；暂存区（空字符串）和还没有提交过的 `HEAD` 也算存在。
+    pub(super) fn has_version(&self, root: &Path, rev: &str, cancel: &Cancel) -> bool {
+        if rev.is_empty() || rev == "HEAD" {
+            return true;
+        }
+        // 较早的 `git` 没有 `--end-of-options`：以 `-` 开头的不当作版本。
+        if rev.starts_with('-') {
+            return false;
+        }
+        let mut command = self.command(root);
+        command.args(["rev-parse", "--verify", "--quiet"]);
+        command.arg(format!("{rev}^{{tree}}"));
+        self.run(&mut command, SHOW_TIMEOUT, cancel).is_ok()
     }
 }

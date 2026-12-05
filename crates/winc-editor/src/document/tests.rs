@@ -9,6 +9,8 @@ use crate::test_util::scratch;
 use std::fs;
 use std::time::SystemTime;
 
+mod unicode_escapes;
+
 #[cfg(unix)]
 #[test]
 fn atomic_writes_use_a_fresh_private_temporary_file() {
@@ -672,12 +674,12 @@ fn large_files_edit_save_and_undo() {
     let mut search = crate::Search::default();
     search.query = "STATUS".into();
     // 查找按 8 ms 的时间片分段进行，机器繁忙（例如并行运行测试）时一次调用可能无法完成搜索；
-    // 反复调用直到搜索完成或结果达到上限，使断言不依赖机器当时的负载。
+    // 反复调用直到搜索完成，使断言不依赖机器当时的负载。
     search.update(&doc);
     while !search.is_complete() {
         search.update(&doc);
     }
-    assert!(search.is_truncated());
+    assert!(search.exceeds_match_limit());
     let (start, end) = search.matches()[1];
     assert_eq!(doc.text().pos_to_line_col(start), (1, 3));
     assert_eq!(doc.text_range(start, end).unwrap(), "status");
@@ -790,6 +792,28 @@ fn aligned_columns_follow_edits_without_drifting() {
     }
 }
 
+/// 关闭按列对齐后按原文排布，可以自动换行；分隔符仍按第一行判断（分号多于逗号时按分号）。
+#[test]
+fn columns_can_be_shown_as_written_and_then_wrap() {
+    let mut d = Document::from_text(DocumentId(1), "a;b;c,d\nlonger value;x;y\n");
+    d.set_language("a.csv");
+    assert_eq!(d.delimiter(), Some(';'));
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4), "按列对齐时不换行");
+
+    d.set_align_columns(false);
+    assert!(d.columns(4).is_none());
+    assert_eq!(d.delimiter(), Some(';'), "仍按列着色");
+    assert!(d.ensure_wrap(Some(8), 4));
+
+    d.set_align_columns(true);
+    assert!(d.columns(4).is_some());
+    assert!(!d.ensure_wrap(Some(8), 4));
+
+    d.set_language("a.txt");
+    assert_eq!(d.delimiter(), None);
+}
+
 #[test]
 fn sticky_scopes_keep_their_memo_across_edits_far_below() {
     let mut text = String::from("class A:\n    def f(self):\n");
@@ -833,11 +857,15 @@ fn unchanged_lines_are_only_known_across_plain_edits() {
     }
     assert_eq!(d.unchanged_lines_since(start), 1);
     assert_eq!(d.unchanged_lines_since(d.revision - 1), 2);
+    // 第 1 行的开头是第 2 个字符；之后在第 2 行输入，开头未变的字符仍按最靠前的一处计算。
+    assert_eq!(d.unchanged_chars_since(start), 2);
+    assert_eq!(d.unchanged_chars_since(d.revision), usize::MAX);
     // 切换语言同样使版本号递增，但不属于编辑，无法确定哪些行未改变。
     let before = d.revision;
     d.set_language("a.py");
     assert_eq!(d.unchanged_lines_since(before), 0);
     assert_eq!(d.unchanged_lines_since(start), 0);
+    assert_eq!(d.unchanged_chars_since(start), 0);
 }
 
 #[test]
@@ -905,6 +933,45 @@ fn sizes_read_like_finder() {
     // 进位到下一个单位，不写成「1000.0 KB」。
     assert_eq!(size_text(999_999), "1.0 MB");
     assert_eq!(size_text(3_200_000_000), "3.2 GB");
+}
+
+/// 不带 BOM、以 ASCII 为主的 UTF-16 直接按 UTF-16 打开；认不出的（含中文）是二进制，可以按选的
+/// 编码重新打开，之后从磁盘重新读取仍按这个编码，不再变回二进制。
+#[test]
+fn binary_files_reopen_with_a_chosen_encoding_and_keep_it() {
+    let dir = scratch("reopen-binary");
+    let path = dir.join("wide.txt");
+    let unmarked = |text: &str| charset::encode(text, Encoding::Utf16Le).unwrap()[2..].to_vec();
+    fs::write(&path, unmarked("plain ok\n")).unwrap();
+    let doc = Document::open(DocumentId(1), path.clone()).unwrap();
+    assert_eq!(doc.encoding, Encoding::Utf16Le);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "plain ok\n");
+
+    fs::write(&path, unmarked("中文 ok\n")).unwrap();
+    assert!(matches!(
+        Document::open(DocumentId(1), path.clone()),
+        Err(OpenError::Binary(_))
+    ));
+    let mut doc = Document::open_binary(DocumentId(1), path.clone()).unwrap();
+    assert_eq!(doc.encoding, Encoding::Binary);
+    doc.reopen_with_encoding(Encoding::Utf16Le).unwrap();
+    assert_eq!(doc.encoding, Encoding::Utf16Le);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "中文 ok\n");
+    assert!(doc.readonly_reason().is_none());
+
+    fs::write(&path, unmarked("改过 ok\n")).unwrap();
+    assert!(doc.take_disk_version().unwrap());
+    assert_eq!(doc.encoding, Encoding::Utf16Le);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "改过 ok\n");
+
+    fs::write(&path, unmarked("又改了一次 ok\n")).unwrap();
+    let super::disk::DiskSync::Reread(reread) = doc.check_disk() else {
+        panic!("应当重新读取");
+    };
+    doc.apply_reread(reread.read()).unwrap();
+    assert_eq!(doc.encoding, Encoding::Utf16Le);
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "又改了一次 ok\n");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// 回归：文件在打开后增长到超过 `LARGE_FILE` 时，「按编码重新打开」仍把整个文件读入内存再解码。
@@ -1101,6 +1168,50 @@ fn large_files_wrap_whole_lines_in_the_background() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 远端的大文件复制到本机后按需读取：读取都在本机的副本上进行，断开连接、不允许等待远端的
+/// 线程（界面线程）上同样读得到（回归 #830：曾显示为只有行号的空白）。远端的文件只在末尾追加
+/// 时只取回追加的部分；编辑后保存写回远端，再次保存不把自己写入的修改当作原文被改写。
+#[cfg(unix)]
+#[test]
+fn a_large_remote_file_reads_from_a_local_copy() {
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch("remote-large");
+    let local = dir.join("events.jsonl");
+    let line = "{\"event\":\"中文\"}\n";
+    let count = LARGE_FILE as usize / line.len() + 1;
+    fs::write(&local, line.repeat(count)).unwrap();
+    let target = crate::test_util::loopback("document-remote-large");
+    let far = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+
+    let mut doc = Document::open(DocumentId(1), far).unwrap();
+    assert!(doc.is_large() && !doc.readonly);
+    assert_eq!(doc.text().line_count(), count + 1);
+
+    let mut file = fs::File::options().append(true).open(&local).unwrap();
+    file.write_all("尾部\n".as_bytes()).unwrap();
+    file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Appended);
+    assert_eq!(doc.text().line_content(count).slice(), "尾部");
+
+    for round in ["x", "y"] {
+        doc.selection = Selection::point(0);
+        doc.execute(Command::Insert(round.into()), 10, 4);
+        doc.save().unwrap();
+        assert!(!doc.is_dirty(), "{round}");
+    }
+    // 副本分块并行取回，写回的内容逐字节与原文相同。
+    let saved = fs::read_to_string(&local).unwrap();
+    assert!(saved == format!("yx{}尾部\n", line.repeat(count)));
+
+    winc_backend::remote::disconnect(&target);
+    winc_backend::remote::forbid_blocking();
+    assert_eq!(doc.text().line_content(count - 1).slice(), line.trim_end());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// 远端主机上的文档：打开、编辑、保存和外部修改的检测都经连接进行，行为与本机的文档相同。
 #[cfg(unix)]
 #[test]
@@ -1201,10 +1312,115 @@ fn far_lines_get_an_approximate_highlight_state_before_the_exact_one() {
     let line = 20_005;
     assert_eq!(doc.highlight_state(line, 10), None);
     let approx = doc.approx_highlight_state(line);
-    assert!(
-        matches!(approx, LineState::BlockComment { .. }),
-        "{approx:?}"
-    );
+    assert!(approx.is_quoted(), "{approx:?}");
     // 精确的状态推算完成后与近似状态一致。
     assert_eq!(doc.highlight_state(line, usize::MAX), Some(approx));
+}
+
+#[test]
+fn only_local_files_over_the_limit_open_as_large() {
+    let dir = scratch("opens-as-large");
+    let (small, large) = (dir.join("small"), dir.join("large"));
+    fs::File::create(&small)
+        .unwrap()
+        .set_len(LARGE_FILE)
+        .unwrap();
+    fs::File::create(&large)
+        .unwrap()
+        .set_len(LARGE_FILE + 1)
+        .unwrap();
+
+    assert!(opens_as_large(&large));
+    assert!(!opens_as_large(&small));
+    assert!(!opens_as_large(&dir.join("missing")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 在 `start` 处用 `inserted` 替换 `removed`，并将光标放到插入内容之后。
+fn edit(doc: &mut Document, start: usize, removed: &str, inserted: &str) {
+    use winc_core::edit::Change;
+
+    let before = Selection::point(start);
+    let after = Selection::point(start + inserted.chars().count());
+    let change = Change {
+        start,
+        removed: removed.to_owned(),
+        inserted: inserted.to_owned(),
+    };
+    doc.apply(Transaction::new(
+        vec![change],
+        before,
+        after,
+        EditKind::Typing,
+    ));
+}
+
+/// 括号对解析随编辑更新，未改动的内容沿用上次的结果。
+#[test]
+fn bracket_guides_follow_edits_and_reuse_the_suffix() {
+    let mut doc = Document::from_text(DocumentId(1), "fn a() {\n}\n");
+    doc.update_brackets(4, usize::MAX);
+    let guides = doc.brackets().unwrap().pairs_in(0..2);
+    assert_eq!(guides.len(), 1);
+    assert_eq!((guides[0].open.line, guides[0].close.line), (0, 1));
+
+    edit(&mut doc, 9, "", "    x();\n");
+    doc.update_brackets(4, usize::MAX);
+    let guides = doc.brackets().unwrap().pairs_in(0..3);
+    assert_eq!(guides.len(), 1);
+    assert_eq!((guides[0].open.line, guides[0].close.line), (0, 2));
+    assert_eq!(guides[0].cells, 0, "闭括号所在行的缩进为 0");
+
+    // 与从头解析的结果一致。
+    let text = doc.text().substring(0, doc.text().end_pos());
+    let mut fresh = Document::from_text(DocumentId(2), &text);
+    fresh.update_brackets(4, usize::MAX);
+    assert_eq!(
+        doc.brackets().unwrap().parsed(),
+        fresh.brackets().unwrap().parsed()
+    );
+}
+
+/// 关闭引导线后不保留解析结果。
+#[test]
+fn clearing_brackets_drops_the_parse() {
+    let mut doc = Document::from_text(DocumentId(1), "{\n}\n");
+    doc.update_brackets(4, usize::MAX);
+    assert!(doc.brackets().is_some());
+    doc.clear_brackets();
+    assert!(doc.brackets().is_none());
+}
+
+#[test]
+fn an_empty_draft_is_clean_again_after_deleting_its_text() {
+    let mut doc = Document::empty(DocumentId(1));
+    doc.execute(Command::Insert("草稿".into()), 10, 4);
+    assert!(doc.is_dirty());
+    doc.execute(Command::SelectAll, 10, 4);
+    doc.execute(Command::Backspace { word: false }, 10, 4);
+    assert!(!doc.is_dirty());
+    doc.execute(Command::Undo, 10, 4);
+    assert!(doc.is_dirty());
+    doc.execute(Command::Redo, 10, 4);
+    assert!(!doc.is_dirty());
+}
+
+#[test]
+fn restoring_an_untitled_backup_keeps_an_empty_baseline() {
+    let mut doc = Document::empty(DocumentId(1));
+    assert_eq!(
+        doc.restore_unsaved("草稿", None, Selection::default(), false),
+        Some(false)
+    );
+    assert!(doc.is_dirty());
+    doc.execute(Command::SelectAll, 10, 4);
+    doc.execute(Command::Backspace { word: false }, 10, 4);
+    assert!(!doc.is_dirty());
+
+    let mut output = Document::output(DocumentId(2), "输出", "");
+    output.append_output("草稿");
+    output.make_untitled();
+    output.execute(Command::SelectAll, 10, 4);
+    output.execute(Command::Backspace { word: false }, 10, 4);
+    assert!(output.is_dirty());
 }

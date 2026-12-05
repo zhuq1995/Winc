@@ -103,6 +103,52 @@ pub(crate) struct Wrap {
 }
 
 impl Wrap {
+    /// 按改动重新计算断行：`lines` 是（第一行，改动前的最后一行，改动后的最后一行）；`whole` 是
+    /// 显示整行的行，行号已是改动后的。返回被断开的行是否有变化。
+    pub(crate) fn edit(
+        &mut self,
+        text: &impl Lines,
+        (first, old_last, new_last): (usize, usize, usize),
+        whole: &WholeLines,
+    ) -> bool {
+        let limits = Limits {
+            base: self.limit,
+            whole: Some(whole),
+        };
+        let delta = new_last as isize - old_last as isize;
+        let from = self.extra.partition_point(|&(l, _)| l < first);
+        let to = self.extra.partition_point(|&(l, _)| l <= old_last);
+        let mut fresh = WrapRows::default();
+        for line in first..=new_last.min(text.line_count().saturating_sub(1)) {
+            let limit = limits.of(line);
+            let (breaks, len) = measure_line(text, line, self.width, self.tab_width, limit);
+            fresh.push(line, len, &breaks, limit == usize::MAX);
+        }
+        let long_from = self.long.partition_point(|l| l.line < first);
+        let long_to = self.long.partition_point(|l| l.line <= old_last);
+        let mut changed = false;
+        // 行数不变（行内输入、同一行内的全部替换）时其后的行号无需移动：全部替换一次可能修改
+        // 上万处，每处都遍历其后所有被断开的行会显著增加耗时。
+        if delta != 0 && to < self.extra.len() {
+            for entry in &mut self.extra[to..] {
+                entry.0 = entry.0.saturating_add_signed(delta);
+            }
+            changed = true;
+        }
+        if delta != 0 {
+            for entry in &mut self.long[long_to..] {
+                entry.line = entry.line.saturating_add_signed(delta);
+            }
+        }
+        if self.extra[from..to] != fresh.extra[..] {
+            self.extra.splice(from..to, fresh.extra);
+            changed = true;
+        }
+        // 行内文字变化后断点随之移动，即使段数不变也要替换索引。
+        self.long.splice(long_from..long_to, fresh.long);
+        changed
+    }
+
     /// 第 `line` 行是否被断成了多段（二分查找，不读文字）。
     pub fn breaks_line(&self, line: usize) -> bool {
         self.extra.binary_search_by_key(&line, |&(l, _)| l).is_ok()
@@ -565,6 +611,19 @@ impl Folds {
         self.rebuild();
     }
 
+    /// 取走自动换行的结果，交给另一个窗格保管（见 [`Self::put_wrap`]）。
+    pub(crate) fn take_wrap(&mut self) -> Option<Wrap> {
+        let wrap = self.wrap.take();
+        self.rebuild_wrapped();
+        wrap
+    }
+
+    /// 换上另一个窗格保管的自动换行结果；结果过时时由下一次断行重算。
+    pub(crate) fn put_wrap(&mut self, wrap: Option<Wrap>) {
+        self.wrap = wrap;
+        self.rebuild_wrapped();
+    }
+
     /// 返回自动换行的设置；未开启时返回 `None`。
     pub(crate) fn wrap(&self) -> Option<&Wrap> {
         self.wrap.as_ref()
@@ -583,49 +642,12 @@ impl Folds {
 
     /// 按改动重新计算断行：`lines` 是（第一行，改动前的最后一行，改动后的最后一行）；`whole` 是
     /// 显示整行的行，行号已是改动后的。
-    fn edit_wrap(
-        &mut self,
-        text: &impl Lines,
-        (first, old_last, new_last): (usize, usize, usize),
-        whole: &WholeLines,
-    ) {
-        let Some(wrap) = &mut self.wrap else {
-            return;
-        };
-        let limits = Limits {
-            base: wrap.limit,
-            whole: Some(whole),
-        };
-        let delta = new_last as isize - old_last as isize;
-        let from = wrap.extra.partition_point(|&(l, _)| l < first);
-        let to = wrap.extra.partition_point(|&(l, _)| l <= old_last);
-        let mut fresh = WrapRows::default();
-        for line in first..=new_last.min(text.line_count().saturating_sub(1)) {
-            let limit = limits.of(line);
-            let (breaks, len) = measure_line(text, line, wrap.width, wrap.tab_width, limit);
-            fresh.push(line, len, &breaks, limit == usize::MAX);
-        }
-        let long_from = wrap.long.partition_point(|l| l.line < first);
-        let long_to = wrap.long.partition_point(|l| l.line <= old_last);
-        // 行数不变（行内输入、同一行内的全部替换）时其后的行号无需移动：全部替换一次可能修改
-        // 上万处，每处都遍历其后所有被断开的行会显著增加耗时。
-        if delta != 0 && to < wrap.extra.len() {
-            for entry in &mut wrap.extra[to..] {
-                entry.0 = entry.0.saturating_add_signed(delta);
-            }
+    fn edit_wrap(&mut self, text: &impl Lines, lines: (usize, usize, usize), whole: &WholeLines) {
+        if let Some(wrap) = &mut self.wrap
+            && wrap.edit(text, lines, whole)
+        {
             self.wrapped_stale = true;
         }
-        if delta != 0 {
-            for entry in &mut wrap.long[long_to..] {
-                entry.line = entry.line.saturating_add_signed(delta);
-            }
-        }
-        if wrap.extra[from..to] != fresh.extra[..] {
-            wrap.extra.splice(from..to, fresh.extra);
-            self.wrapped_stale = true;
-        }
-        // 行内文字变化后断点随之移动，即使段数不变也要替换索引。
-        wrap.long.splice(long_from..long_to, fresh.long);
     }
 
     /// 按一处修改调整折叠块的位置和行号，并移除修改跨越边界的块。
@@ -676,7 +698,7 @@ impl Folds {
     }
 }
 
-/// 修改文本时一并移动折叠块、书签和显示整行的行的位置。
+/// 修改文本时一并移动折叠块、书签和显示整行的行的位置，并跟踪语言服务器所需的改动。
 pub(crate) struct Tracked<'a> {
     /// 被修改的文本。
     pub text: &'a mut Content,
@@ -688,10 +710,18 @@ pub(crate) struct Tracked<'a> {
     pub whole: &'a mut WholeLines,
     /// 需要随修改移动的模态编辑层的标记与修改列表。
     pub marks: &'a mut Marks,
+    /// 需要随修改移动的、其他窗格里的视图状态。
+    pub parked: &'a mut crate::document::Parked,
+    /// 随修改记录同步范围并移动诊断的状态。文档未接入语言服务器时为 `None`。
+    pub lsp: &'a mut Option<Box<crate::document::lsp::Attached>>,
 }
 
 impl EditBuffer for Tracked<'_> {
+    /// 替换文本并更新跟踪的位置。接入语言服务器时，先按修改前的文本记录同步范围。
     fn replace(&mut self, start: usize, removed: usize, inserted: &str) {
+        if let Some(lsp) = self.lsp {
+            lsp.edit(self.text.rope(), start, removed, inserted);
+        }
         let before = self.text.line_count();
         // 书签和显示整行的行需要修改所在的行范围，该范围必须在修改之前计算。
         let marked = !self.bookmarks.is_empty() || self.whole.tracks();
@@ -716,6 +746,16 @@ impl EditBuffer for Tracked<'_> {
             self.marks
                 .edit(&*self.text, start, removed, inserted.chars().count());
         }
+        let parked_lines = (!self.parked.is_empty()).then(|| {
+            let first = self.text.line_of(start);
+            let last = self
+                .text
+                .line_of((start + removed).min(self.text.end_pos()));
+            let delta = inserted.matches('\n').count() as isize - (last - first) as isize;
+            self.parked
+                .edit(start, removed, inserted.chars().count(), (first, delta));
+            (first, last)
+        });
         self.text.replace(start, removed, inserted);
         let after = self.text.line_count();
         if !self.folds.is_empty() {
@@ -733,13 +773,23 @@ impl EditBuffer for Tracked<'_> {
             let lines = (first, old_last, new_last);
             self.folds.edit_wrap(&*self.text, lines, &*self.whole);
         }
+        if let Some((first, old_last)) = parked_lines {
+            let lines = (first, old_last, old_last.saturating_add_signed(delta));
+            self.parked.edit_wraps(&*self.text, lines, &*self.whole);
+        }
     }
 
-    /// 没有需要随之移动的折叠、自动换行和书签时，整批修改交给文本一次完成（大文件的片段表一次
-    /// 处理）；否则逐处修改，每处先计算其所在的行范围。
+    /// 没有折叠、自动换行、行标记、其他窗格状态或语言服务器时，整批修改交给文本处理
+    /// （大文件的片段表可一次完成）。其余情况逐处计算范围再修改。
     fn replace_each(&mut self, changes: &[(usize, usize, &str)]) {
         let marked = !self.bookmarks.is_empty() || !self.whole.lines.is_empty();
-        if self.folds.is_empty() && self.folds.wrap.is_none() && !marked {
+        let parked = !self.parked.is_empty();
+        if self.lsp.is_none()
+            && self.folds.is_empty()
+            && self.folds.wrap.is_none()
+            && !marked
+            && !parked
+        {
             // 整批修改不逐处调整列索引，全部丢弃。
             self.whole.forget();
             self.text.replace_each(changes);
@@ -770,6 +820,56 @@ pub enum FoldCommand {
     UnfoldAll,
     /// 折叠第 `n` 层（从 1 起）的所有块，光标所在的块除外（⌘K ⌘1 到 ⌘K ⌘7）。
     FoldLevel(usize),
+}
+
+impl FoldCommand {
+    /// 光标在第 `line` 行时，命令要收起和要展开的块：（收起，展开）。
+    ///
+    /// `ranges` 是全部可折叠的块，按开头行排序；`folded` 判断以某行开头的块是否已收起。
+    /// [`FoldCommand::UnfoldAll`] 与已收起的块有关而与 `ranges` 无关，由调用方处理。
+    pub(crate) fn plan(
+        self,
+        ranges: &[crate::editing::scopes::FoldRange],
+        line: usize,
+        folded: impl Fn(usize) -> bool,
+    ) -> (
+        Vec<crate::editing::scopes::FoldRange>,
+        Vec<crate::editing::scopes::FoldRange>,
+    ) {
+        // 包住光标所在行的块，从内层到外层。
+        let around: Vec<_> = (ranges.iter().rev())
+            .filter(|r| r.start <= line && line <= r.end)
+            .copied()
+            .collect();
+        let inside = |outer: &crate::editing::scopes::FoldRange| {
+            (ranges.iter())
+                .filter(|r| outer.start <= r.start && r.end <= outer.end)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let (mut fold, mut unfold) = (Vec::new(), Vec::new());
+        match self {
+            FoldCommand::Fold => fold.extend(around.iter().find(|r| !folded(r.start))),
+            FoldCommand::Unfold => unfold.extend(around.iter().find(|r| folded(r.start))),
+            FoldCommand::Toggle => match around.first() {
+                Some(r) if folded(r.start) => unfold.push(*r),
+                Some(r) => fold.push(*r),
+                None => {}
+            },
+            FoldCommand::FoldRecursively => {
+                fold.extend(around.first().map(inside).unwrap_or_default())
+            }
+            FoldCommand::UnfoldRecursively => {
+                unfold.extend(around.first().map(inside).unwrap_or_default());
+            }
+            FoldCommand::FoldAll => fold.extend_from_slice(ranges),
+            FoldCommand::FoldLevel(level) => fold.extend(
+                (ranges.iter()).filter(|r| r.level == level && !(r.start <= line && line <= r.end)),
+            ),
+            FoldCommand::UnfoldAll => {}
+        }
+        (fold, unfold)
+    }
 }
 
 impl Document {}

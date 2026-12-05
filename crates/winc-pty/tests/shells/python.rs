@@ -1,7 +1,6 @@
 //! Python 项目内环境的启动测试：配置加载后的解释器选择、环境还原和项目脚本的执行边界。
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 fn project(t: &Temp, name: &str) -> PathBuf {
     let root = t.0.join("项目 with space ' $value");
@@ -9,8 +8,7 @@ fn project(t: &Temp, name: &str) -> PathBuf {
     std::fs::create_dir_all(venv.join("bin")).unwrap();
     std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     let python = venv.join("bin/python");
-    std::fs::write(&python, "#!/bin/sh\nprintf 'project-python\\n'\n").unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&python, "#!/bin/sh\nprintf 'project-python\\n'\n");
     // 自动加载只调整环境；即使激活文件含有副作用也不读取。
     std::fs::write(venv.join("bin/activate"), "echo PROJECT_SCRIPT_EXECUTED\n").unwrap();
     root
@@ -39,6 +37,7 @@ fn start(shell: &str, t: &Temp, root: &Path, extra: &[(&str, &str)]) -> Option<S
     Some(Shell {
         client,
         blocks: Vec::new(),
+        opens: Vec::new(),
     })
 }
 
@@ -216,4 +215,51 @@ fn disabling_shell_integration_keeps_the_terminal_environment() {
         client.until_exit_showing(|text| text.contains("\nNO_PROJECT_ENV")),
         0
     );
+}
+
+#[test]
+fn an_environment_the_user_did_not_allow_is_not_loaded() {
+    for shell in ["bash", "zsh", "fish"] {
+        let t = Temp::new(&format!("python-declined-{shell}"));
+        let root = project(&t, ".venv");
+        let Some(mut sh) = start(shell, &t, &root, &[("WINC_PYTHON", "0")]) else {
+            continue;
+        };
+        let block = sh.run("printenv VIRTUAL_ENV || echo no-environment");
+        assert_eq!(sh.output(&block), "no-environment", "{shell}");
+        let block = sh.run("command -v python || echo no-python");
+        assert!(
+            !sh.output(&block).contains(root.to_str().unwrap()),
+            "{shell}"
+        );
+        // 这个变量只给集成脚本读，不留在 shell 的环境里。
+        let block = sh.run("printenv WINC_PYTHON || echo unset");
+        assert_eq!(sh.output(&block), "unset", "{shell}");
+    }
+}
+
+#[test]
+fn the_chosen_environment_replaces_the_project_and_active_ones() {
+    for shell in ["bash", "zsh", "fish"] {
+        let t = Temp::new(&format!("python-chosen-{shell}"));
+        let root = project(&t, ".venv");
+        let chosen = project(&t, "envs/chosen").join("envs/chosen");
+        let extra = [
+            ("WINC_PYTHON_ENV", chosen.to_str().unwrap()),
+            ("VIRTUAL_ENV", "/existing"),
+        ];
+        let Some(mut sh) = start(shell, &t, &root, &extra) else {
+            continue;
+        };
+        let block = sh.run("printenv VIRTUAL_ENV; command -v python");
+        let expected = format!(
+            "{}\n{}",
+            chosen.display(),
+            chosen.join("bin/python").display()
+        );
+        assert_eq!(sh.output(&block), expected, "{shell}");
+        // 这个变量只给集成脚本读，不留在 shell 的环境里。
+        let block = sh.run("printenv WINC_PYTHON_ENV || echo unset");
+        assert_eq!(sh.output(&block), "unset", "{shell}");
+    }
 }

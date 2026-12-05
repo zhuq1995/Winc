@@ -1625,9 +1625,9 @@ impl App {
                     continue;
                 }
                 Target::Preview(_) => {
-                    let index = self
-                        .editor
-                        .show_diff_in(self.git.commit.preview, &title, view);
+                    let index =
+                        self.editor
+                            .show_diff_in(self.git.commit.preview, &title, view, None);
                     self.git.commit.preview = Some(self.editor.documents[index].id);
                     index
                 }

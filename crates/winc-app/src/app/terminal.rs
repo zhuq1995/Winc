@@ -424,6 +424,11 @@ impl App {
             height: t.height,
             width: t.width,
             maximized: t.maximized,
+            // 单窗口只有一个面板栏：没有另一侧面板，也不分栏。
+            other_open: false,
+            other_maximized: false,
+            right: None,
+            groups: Vec::new(),
         })
     }
 

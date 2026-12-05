@@ -409,6 +409,11 @@ impl App {
             .any(|b| b.current && b.upstream.is_some())
     }
 
+    /// 拉取当前分支时是否变基：设置指明了方式时按设置，否则按 Git 自己的配置。
+    pub(in crate::app) fn pull_mode(&self) -> Option<bool> {
+        self.config.git_pull.unwrap_or_default().rebase()
+    }
+
     /// 执行提交视图「⋯」里的 Git 操作 `command`。
     pub(in crate::app) fn run_branch_command(&mut self, command: MenuCommand) {
         use MenuCommand::*;
@@ -416,14 +421,15 @@ impl App {
             GitFetch => self.git_operate(t!("git-op-fetch").into(), |git, root| {
                 git.operate(root, &["fetch", "--all", "--prune"])
             }),
-            GitPull => self.git_operate_then(t!("git-op-pull").into(), |git, root| {
-                keep_changes(git, root, t!("git-op-pull"), |git| git.pull(root))
-            }),
-            GitPullRebase => self.git_operate_then(t!("git-op-pull-rebase").into(), |git, root| {
-                keep_changes(git, root, t!("git-op-pull-rebase"), |git| {
-                    git.pull_rebase(root)
-                })
-            }),
+            GitPull | GitPullRebase => {
+                let (what, rebase) = match command {
+                    GitPullRebase => (t!("git-op-pull-rebase"), Some(true)),
+                    _ => (t!("git-op-pull"), self.pull_mode()),
+                };
+                self.git_operate_then(what.into(), move |git, root| {
+                    keep_changes(git, root, what, |git| git.pull(root, rebase))
+                });
+            }
             GitAddRemote => self.open_remote_dialog(None),
             GitRemote(op, i) => {
                 let Some(remote) = self.git.remote_list.get(i).cloned() else {

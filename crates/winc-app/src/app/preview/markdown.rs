@@ -648,6 +648,7 @@ impl App {
                         Ok(picture) => ImageSlot::Ready {
                             width: picture.width,
                             height: picture.height,
+                            density: picture.density,
                             picture: Some(picture),
                             pixels: Vec::new(),
                             drawing: Vec::new(),

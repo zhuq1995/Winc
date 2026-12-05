@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use vte::{Params, Perform};
 
 use super::{Dcs, Emulator, MAX_LINK_BYTES, Pos};
-use crate::protocol::{Attrs, Color, CommandMark, CursorShape, Event, Marks, Modes, Underline};
+use crate::protocol::{
+    Attrs, Color, CommandMark, CursorShape, Event, Marks, Modes, Underline, is_remote_open_path,
+};
 
 /// Kitty 键盘协议支持的标志位，只包含第 1 级「消除歧义」。
 const KEYBOARD_SUPPORTED: u8 = 0b1;
@@ -28,6 +30,8 @@ const MAX_CLIPBOARD: usize = 1 << 20;
 ///
 /// 超出的部分截掉：标签栏一项无法完整显示更长的标题，该上限同时限制程序刷出的超长标题。
 const MAX_TITLE: usize = 1024;
+/// 标题栈的深度上限：16 层，与键盘协议标志栈相同，超过常见的嵌套层数。
+const MAX_TITLE_STACK: usize = 16;
 /// 通知（OSC 9、777）标题与正文各自保留的最大字符数（字符，按码点个数计）。
 ///
 /// 通知只显示一两行，与标题用同一上限；超长正文不会整段留在内存里，也不会整段发给主程序。
@@ -36,6 +40,11 @@ const MAX_NOTIFICATION: usize = 1024;
 ///
 /// 更长的地址不当作链接，避免为每个地址记录并发送一条事件。
 const MAX_LINK: usize = 2048;
+/// `winc` 命令打开请求的 OSC 内容上限（字节，32 KiB）。
+///
+/// Linux 的 `PATH_MAX` 为 4096 字节，百分号编码后不超过 3 倍，连同其他字段不到 13 KiB；
+/// 超出上限的请求不是集成脚本发出的。
+const MAX_OPEN: usize = 32 << 10;
 
 /// CSI 序列的参数，每个参数只取第一个子参数。
 ///
@@ -162,7 +171,9 @@ impl Perform for Emulator {
             ([], 'b') => {
                 // 重复最后一个字符（REP），次数不超过整屏格数，避免一次请求输出过多内容。
                 if let Some(c) = self.last_char {
-                    for _ in 0..args.count(0).min(self.cols * self.rows) {
+                    let count = args.count(0).min(self.cols * self.rows);
+                    self.repeated += count;
+                    for _ in 0..count {
                         self.write_char(c);
                     }
                 }
@@ -225,11 +236,12 @@ impl Perform for Emulator {
             ([b' '], 'q') => {
                 let style = args.get(0, 0);
                 self.shape = match style {
-                    3 | 4 => CursorShape::Underline,
-                    5 | 6 => CursorShape::Bar,
-                    _ => CursorShape::Block,
+                    0 => None,
+                    3 | 4 => Some(CursorShape::Underline),
+                    5 | 6 => Some(CursorShape::Bar),
+                    _ => Some(CursorShape::Block),
                 };
-                self.blink = matches!(style, 0 | 1 | 3 | 5);
+                self.blink = (style != 0).then_some(matches!(style, 1 | 3 | 5));
             }
             // 终端名称与版本报告（XTVERSION）。
             ([b'>'], 'q') => {
@@ -281,7 +293,7 @@ impl Perform for Emulator {
                     None => stack.push(next),
                 }
             }
-            ([], 't') => self.window_report(args.get(0, 0)),
+            ([], 't') => self.window_report(args.get(0, 0), args.get(1, 0)),
             _ => {}
         }
     }
@@ -345,11 +357,7 @@ impl Perform for Emulator {
                 if let Some((cut, _)) = title.char_indices().nth(MAX_TITLE) {
                     title.truncate(cut);
                 }
-                // 程序在循环中改标题时只保留最后一个，事件不会持续累积。
-                match self.events.last_mut() {
-                    Some(Event::Title(last)) => *last = title,
-                    _ => self.events.push(Event::Title(title)),
-                }
+                self.set_title(title);
             }
             b"7" => {
                 if let Some(path) = params.get(1).and_then(|url| file_url_path(url)) {
@@ -375,8 +383,15 @@ impl Perform for Emulator {
             }
             b"133" => self.shell_mark(params),
             b"9" => {
-                // `9;4;…` 是任务栏进度条扩展，不是通知。
-                if params.get(1).is_some_and(|p| *p != b"4") {
+                // `9;编号;…` 是另一组扩展命令（进度条、当前目录等，编号 1 至 12），不是通知。
+                let extension = |p: &&[u8]| {
+                    p.len() <= 2
+                        && std::str::from_utf8(p)
+                            .ok()
+                            .and_then(|n| n.parse::<u8>().ok())
+                            .is_some_and(|n| (1..=12).contains(&n))
+                };
+                if params.get(1).is_some_and(|p| !extension(p)) {
                     let body = join(&params[1..]);
                     self.notify(String::new(), body);
                 }
@@ -386,6 +401,7 @@ impl Perform for Emulator {
                 let body = join(params.get(3..).unwrap_or_default());
                 self.notify(title, body);
             }
+            b"777" if params.get(1) == Some(&&b"winc-open"[..]) => self.shell_open(params),
             b"10" | b"11" | b"12" if params.get(1) == Some(&&b"?"[..]) => {
                 let Some(theme) = self.theme else {
                     return;
@@ -453,12 +469,17 @@ impl Perform for Emulator {
                     b"m" => Some(format!("{}m", self.sgr_string())),
                     b"r" => Some(format!("{};{}r", self.top + 1, self.bottom)),
                     b" q" => {
-                        let base = match self.shape {
+                        // 默认光标由主程序的设置决定，辅助进程不知道，程序未指定时按 DEC 的
+                        // 默认值（闪烁方块）报告；DECRQM 的模式 12 同理。
+                        let base = match self.shape.unwrap_or(CursorShape::Block) {
                             CursorShape::Block => 1,
                             CursorShape::Underline => 3,
                             CursorShape::Bar => 5,
                         };
-                        Some(format!("{} q", base + u8::from(!self.blink)))
+                        Some(format!(
+                            "{} q",
+                            base + u8::from(!self.blink.unwrap_or(true))
+                        ))
                     }
                     _ => None,
                 };
@@ -515,7 +536,7 @@ impl Emulator {
                 }
                 self.autowrap = on;
             }
-            12 => self.blink = on,
+            12 => self.blink = Some(on),
             25 => self.cursor_visible = on,
             // 备用屏：模式 47 切换时不清空，1047 切换时清空，1049 另外保存和恢复光标。
             47 => self.set_alternate(on, false, false),
@@ -550,7 +571,7 @@ impl Emulator {
             5 => on_off(modes.has(Modes::REVERSE)),
             6 => on_off(self.origin),
             7 => on_off(self.autowrap),
-            12 => on_off(self.blink),
+            12 => on_off(self.blink.unwrap_or(true)),
             25 => on_off(self.cursor_visible),
             47 | 1047 | 1049 => on_off(self.alt),
             66 => on_off(modes.has(Modes::APP_KEYPAD)),
@@ -579,8 +600,9 @@ impl Emulator {
 
     /// 回答 `CSI t` 的查询：14 为窗口像素尺寸，16 为单元格像素尺寸，18 为行列数。
     ///
-    /// 其余请求（修改窗口大小、标题栈）忽略。
-    fn window_report(&mut self, op: u16) {
+    /// 22、23 保存和恢复窗口标题（`which` 为 1 时只针对图标标题，忽略）：程序退出时把标题
+    /// 恢复成启动前的值。其余请求（修改窗口大小）忽略。
+    fn window_report(&mut self, op: u16, which: u16) {
         let (width, height) = (usize::from(self.pixels.0), usize::from(self.pixels.1));
         match op {
             14 => self.respond(&format!("\x1b[4;{height};{width}t")),
@@ -592,7 +614,29 @@ impl Emulator {
                 let (rows, cols) = (self.rows, self.cols);
                 self.respond(&format!("\x1b[8;{rows};{cols}t"));
             }
+            22 if which != 1 => {
+                // 栈满时丢弃最旧的一项，嵌套保存不会持续占用内存。
+                if self.titles.len() >= MAX_TITLE_STACK {
+                    self.titles.remove(0);
+                }
+                self.titles.push(self.title.clone());
+            }
+            23 if which != 1 => {
+                if let Some(title) = self.titles.pop() {
+                    self.set_title(title);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// 记下窗口标题并通知主程序。
+    fn set_title(&mut self, title: String) {
+        self.title.clone_from(&title);
+        // 程序在循环中改标题时只保留最后一个，事件不会持续累积。
+        match self.events.last_mut() {
+            Some(Event::Title(last)) => *last = title,
+            _ => self.events.push(Event::Title(title)),
         }
     }
 
@@ -711,6 +755,52 @@ impl Emulator {
         self.events.push(Event::Notify { title, body });
     }
 
+    /// 记录 `winc` 命令的打开请求（`OSC 777;winc-open;nonce=…;类型;行;列;路径`）。
+    ///
+    /// 随机数、字段或路径不合法的请求不记录：终端中的程序可以输出任意 OSC 序列。
+    fn shell_open(&mut self, params: &[&[u8]]) {
+        let [_, _, nonce, kind, line, col, encoded] = params else {
+            return;
+        };
+        if params.iter().map(|part| part.len()).sum::<usize>() + params.len() - 1 > MAX_OPEN
+            || !self.nonce.as_ref().is_some_and(|expected| {
+                !expected.is_empty() && nonce.strip_prefix(b"nonce=") == Some(expected.as_bytes())
+            })
+        {
+            return;
+        }
+
+        let directory = match *kind {
+            b"file" => false,
+            b"dir" => true,
+            _ => return,
+        };
+        // `parse` 接受前导的 `+`：先限定为十进制数字。
+        let number = |part: &[u8]| {
+            if !part.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            std::str::from_utf8(part).ok()?.parse::<u64>().ok()
+        };
+        let (Some(line), Some(col)) = (number(line), number(col)) else {
+            return;
+        };
+        // 目录不带位置；只有列号而没有行号的位置不成立。
+        if (directory && (line != 0 || col != 0)) || (line == 0 && col != 0) {
+            return;
+        }
+
+        let path = percent_decode(encoded);
+        if is_remote_open_path(&path) {
+            self.events.push(Event::Open {
+                path,
+                directory,
+                line,
+                col,
+            });
+        }
+    }
+
     fn link_id(&mut self, uri: String) -> u16 {
         // 过长的地址不当作链接：每个链接地址都要记录并发送给主程序。
         if uri.is_empty() || uri.len() > MAX_LINK {
@@ -740,6 +830,16 @@ impl Emulator {
             b'B' => (Marks::COMMAND, CommandMark::Command),
             b'C' => (Marks::OUTPUT, CommandMark::Output),
             b'D' => {
+                // 命令的输出可以包含结束标记：命令由附带随机数的 `C` 开始、脚本又声明结束标记
+                // 附带随机数时，只接受带同一随机数的 `D`，伪造的不改变退出码。
+                let signed = self.nonce.as_ref().is_some_and(|nonce| {
+                    let rest = params.get(2..).unwrap_or_default();
+                    (rest.iter()).any(|p| p.strip_prefix(b"nonce=") == Some(nonce.as_bytes()))
+                });
+                if self.verified && self.signed_end && !signed {
+                    return;
+                }
+                self.verified = false;
                 let exit = params.get(2).and_then(|p| lossy(p).parse::<i32>().ok());
                 self.mark(Marks::DONE, exit, None);
                 self.events.push(Event::Command(CommandMark::Done(exit)));
@@ -758,6 +858,9 @@ impl Emulator {
                     _ => {}
                 }
             }
+            // `signed=1` 表示这个 shell 的结束标记附带随机数；换了 shell 后以新的提示符为准。
+            let rest = params.get(2..).unwrap_or_default();
+            self.signed_end = rest.contains(&&b"signed=1"[..]);
         }
         // `C` 之后可以带命令行：`cmdline_url=` 为百分号转义形式，`cmdline=` 为原样形式；命令行
         // 中的分号被 OSC 切开，需要拼接还原。「重新运行」会把命令行原样写入 shell 的输入，因此
@@ -776,6 +879,9 @@ impl Emulator {
             } else {
                 String::new()
             });
+        }
+        if flag == Marks::OUTPUT {
+            self.verified = text.is_some();
         }
         self.mark(flag, None, text);
         self.events.push(Event::Command(mark));

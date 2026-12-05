@@ -240,13 +240,14 @@ impl Message for FromHelper {
                 let cursor = frame.cursor;
                 w.u16(cursor.row);
                 w.u16(cursor.col);
-                w.u8(cursor.shape as u8);
-                w.bool(cursor.blink);
+                w.u8(cursor.shape.map_or(3, |shape| shape as u8));
+                w.u8(cursor.blink.map_or(2, u8::from));
                 w.bool(cursor.visible);
                 w.u32(frame.modes.0);
                 w.u8(frame.keyboard);
                 w.u64(frame.history.0);
                 w.u64(frame.history.1);
+                w.u64(frame.cleared);
             }
             FromHelper::History {
                 tab,
@@ -293,10 +294,20 @@ impl Message for FromHelper {
                 w.u8(kind::DISCONNECTED);
                 w.u16(*tab);
             }
-            FromHelper::Failed { tab, message } => {
+            FromHelper::Failed {
+                tab,
+                reason,
+                program,
+                error,
+            } => {
                 w.u8(kind::FAILED);
                 w.u16(*tab);
-                w.bytes(message.as_bytes());
+                w.u8(match reason {
+                    StartFailure::NotFound => 0,
+                    StartFailure::Refused => 1,
+                });
+                w.bytes(program.as_bytes());
+                w.bytes(error.as_bytes());
             }
         }
         w.finish();
@@ -322,12 +333,18 @@ impl Message for FromHelper {
                     row: r.u16()?,
                     col: r.u16()?,
                     shape: match r.u8()? {
-                        0 => CursorShape::Block,
-                        1 => CursorShape::Underline,
-                        2 => CursorShape::Bar,
+                        0 => Some(CursorShape::Block),
+                        1 => Some(CursorShape::Underline),
+                        2 => Some(CursorShape::Bar),
+                        3 => None,
                         _ => return Err(DecodeError("光标形状无效")),
                     },
-                    blink: r.bool()?,
+                    blink: match r.u8()? {
+                        0 => Some(false),
+                        1 => Some(true),
+                        2 => None,
+                        _ => return Err(DecodeError("光标闪烁状态无效")),
+                    },
                     visible: r.bool()?,
                 };
                 FromHelper::Frame {
@@ -342,6 +359,7 @@ impl Message for FromHelper {
                         modes: Modes(r.u32()?),
                         keyboard: r.u8()?,
                         history: (r.u64()?, r.u64()?),
+                        cleared: r.u64()?,
                     },
                 }
             }
@@ -372,7 +390,13 @@ impl Message for FromHelper {
             kind::DISCONNECTED => FromHelper::Disconnected { tab: r.u16()? },
             kind::FAILED => FromHelper::Failed {
                 tab: r.u16()?,
-                message: r.string()?,
+                reason: match r.u8()? {
+                    0 => StartFailure::NotFound,
+                    1 => StartFailure::Refused,
+                    _ => return Err(DecodeError("未知的失败原因")),
+                },
+                program: r.string()?,
+                error: r.string()?,
             },
             _ => return Err(DecodeError("未知的消息类型")),
         };

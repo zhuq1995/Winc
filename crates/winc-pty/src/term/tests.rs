@@ -365,6 +365,20 @@ fn reflow_follows_soft_wraps_and_the_cursor() {
 }
 
 #[test]
+fn a_resize_keeps_content_above_a_hidden_cursor_on_screen() {
+    for cols in [20, 8] {
+        let mut t = term(20, 12);
+        feed(&mut t, "previous\r\nstatus\x1b7\x1b[?25l\x1b[999B\r");
+        t.resize(size(cols, 4));
+        assert_eq!(t.screen_text(), "previous\nstatus");
+        assert_eq!(t.cursor(), (3, 0));
+        assert!(history_text(&t).is_empty());
+        feed(&mut t, "\x1b8");
+        assert_eq!(t.cursor(), (1, 6));
+    }
+}
+
+#[test]
 fn a_cursor_waiting_to_wrap_keeps_waiting_through_a_resize() {
     // 写满一行、光标等着折行时改尺寸：下一个字接在后面，不盖掉最后一个字。
     for (cols, rows, want) in [
@@ -448,6 +462,45 @@ fn shrinking_pushes_rows_into_the_history_and_growing_pulls_them_back() {
     t.resize(size(10, 2));
     assert_eq!(t.screen_text(), "$");
     assert!(history_text(&t).is_empty());
+}
+
+#[test]
+fn resizing_after_a_clear_does_not_bring_the_cleared_output_back() {
+    for (cols, rows) in [(10, 6), (10, 3), (12, 6), (8, 3)] {
+        let mut t = term(10, 4);
+        feed(&mut t, "1\r\n2\r\n3\r\n");
+        // 清屏把屏幕内容移入回滚缓冲，提示符回到第一行。
+        feed(&mut t, "\x1b[H\x1b[2J$ ");
+        let kept = history_text(&t);
+        assert_eq!(kept, ["1", "2", "3"]);
+        t.resize(size(cols, rows));
+        assert_eq!(t.screen_text(), "$", "{cols}x{rows}");
+        assert_eq!(t.cursor(), (0, 2), "{cols}x{rows}");
+        assert_eq!(history_text(&t), kept, "{cols}x{rows}");
+        assert_eq!(t.take_frame().unwrap().cleared, 3, "{cols}x{rows}");
+    }
+
+    // 清屏之后滚出屏幕的行仍然可以拉回，清屏之前的不拉回。
+    let mut t = term(10, 3);
+    feed(&mut t, "old\r\n\x1b[H\x1b[2Ja\r\nb\r\nc\r\nd");
+    assert_eq!(history_text(&t), ["old", "a"]);
+    t.resize(size(10, 6));
+    assert_eq!(t.screen_text(), "a\nb\nc\nd");
+    assert_eq!(history_text(&t), ["old"]);
+}
+
+#[test]
+fn a_program_restores_the_title_it_found() {
+    let mut t = term(20, 4);
+    feed(&mut t, "\x1b]2;~/winc\x07");
+    // 保存标题、换成自己的，退出时恢复。
+    feed(&mut t, "\x1b[22;2t\x1b]2;main.rs - VIM\x07");
+    t.take_events();
+    feed(&mut t, "\x1b[23;2t");
+    assert_eq!(t.take_events(), [Event::Title("~/winc".into())]);
+    // 没有保存过时恢复不改标题；只针对图标标题的请求忽略。
+    feed(&mut t, "\x1b[23;2t\x1b[22;1t\x1b[23;1t");
+    assert!(t.take_events().is_empty());
 }
 
 #[test]
@@ -878,19 +931,35 @@ fn clearing_on_the_alternate_screen_leaves_the_program_alone() {
 }
 
 #[test]
-fn the_cursor_blinks_until_a_program_asks_for_a_steady_one() {
-    let blink = |t: &mut Terminal| t.take_frame().map(|frame| frame.cursor.blink);
+fn cursor_style_and_blink_are_independent_overrides() {
+    let cursor_style = |t: &mut Terminal| {
+        let cursor = t.take_frame().unwrap().cursor;
+        (cursor.shape, cursor.blink)
+    };
     let mut t = term(20, 4);
-    assert_eq!(blink(&mut t), Some(true));
-    feed(&mut t, "\x1b[2 q");
-    assert_eq!(blink(&mut t), Some(false));
-    feed(&mut t, "\x1b[1 q");
-    assert_eq!(blink(&mut t), Some(true));
+    assert_eq!(cursor_style(&mut t), (None, None));
     feed(&mut t, "\x1b[?12l");
-    assert_eq!(blink(&mut t), Some(false));
+    assert_eq!(cursor_style(&mut t), (None, Some(false)));
+    feed(&mut t, "\x1b[5 q");
+    assert_eq!(cursor_style(&mut t), (Some(CursorShape::Bar), Some(true)));
+    feed(&mut t, "\x1b[?12l");
+    assert_eq!(cursor_style(&mut t), (Some(CursorShape::Bar), Some(false)));
+    feed(&mut t, "\x1b[0 q");
+    assert_eq!(cursor_style(&mut t), (None, None));
+    feed(&mut t, "\x1b[6 q");
+    assert_eq!(cursor_style(&mut t), (Some(CursorShape::Bar), Some(false)));
     // 完全重置后恢复默认。
     feed(&mut t, "\x1bc");
-    assert_eq!(blink(&mut t), Some(true));
+    assert_eq!(cursor_style(&mut t), (None, None));
+}
+
+#[test]
+fn cursor_queries_report_a_blinking_block_by_default() {
+    let mut t = term(20, 4);
+    feed(&mut t, "\x1bP$q q\x1b\\\x1b[?12$p");
+    assert_eq!(t.take_responses(), b"\x1bP1$r1 q\x1b\\\x1b[?12;1$y");
+    feed(&mut t, "\x1b[?12l\x1bP$q q\x1b\\\x1b[?12$p");
+    assert_eq!(t.take_responses(), b"\x1bP1$r2 q\x1b\\\x1b[?12;2$y");
 }
 
 #[test]
@@ -991,4 +1060,18 @@ fn the_color_scheme_is_answered_and_followed_when_requested() {
     feed(&mut t, "\x1b[?2031l");
     t.set_theme(Some(theme([250, 250, 250])));
     assert!(t.take_responses().is_empty());
+}
+
+/// 重复序列写入的格数记下来给调用方计工作量：几个字节的序列写满一屏，取走以后清零。
+#[test]
+fn repeated_cells_are_reported_as_work() {
+    let mut t = term(10, 4);
+    feed(&mut t, "plain text");
+    assert_eq!(t.take_work(), 0);
+    feed(&mut t, "x\x1b[7b");
+    assert_eq!(t.take_work(), 7);
+    // 次数不超过整屏格数。
+    feed(&mut t, "\x1b[9999b\x1b[9999b");
+    assert_eq!(t.take_work(), 80);
+    assert_eq!(t.take_work(), 0);
 }

@@ -413,7 +413,7 @@ pub(in crate::view) fn draw_modal_caret(
     let under = under.filter(|&(chars, col)| col < chars.len());
     // 序列中各字符的格数之和；不是序列时就是调用方给的宽度。
     let width = under.map_or(width, |(chars, col)| {
-        let len = winc_render::sequence_len(chars[col..].iter().copied());
+        let len = winc_emoji::sequence_len(chars[col..].iter().copied());
         let span: usize = chars[col..col + len].iter().map(|&c| code_cells(c)).sum();
         if len > 1 && span > 0 {
             span as f32 * cell

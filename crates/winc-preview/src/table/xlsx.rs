@@ -2,14 +2,17 @@
 //! 内容，样式表给出数字的格式。
 //!
 //! 只读显示的文字：公式取缓存的结果（`<v>`），不重新计算；隐藏的工作表和图表工作表不显示。
+//! 工作表和共享字符串表逐项读出（见 [`pull`](super::pull)），不建立整棵树。
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
-use roxmltree::{Document, Node};
+use roxmltree::Document;
 use winc_i18n::t;
 
-use super::{Area, MAX_COLUMNS, MAX_ROWS, Sheet, Table};
-use crate::ooxml::{package_target, parse, part, relations};
+use super::{Area, MAX_COLUMNS, MAX_ROWS, Rows, Sheet, Table};
+use crate::ooxml::{package_target, parse, part, relations, text};
+use crate::xml::{Token, Tokens, attribute};
 use crate::zip::{self, Archive};
 
 /// 工作簿文件不在包关系中时的默认位置。
@@ -26,11 +29,22 @@ pub(super) fn read(bytes: &[u8]) -> Result<Table, String> {
     let archive = Archive::open(bytes).map_err(|e| match e {
         zip::Error::Invalid => t!("preview-table-invalid").to_owned(),
         zip::Error::Unsupported => t!("preview-table-unsupported").to_owned(),
+        zip::Error::TooLarge => t!("preview-table-too-large").to_owned(),
     })?;
-    let workbook_path = package_target(&archive).unwrap_or_else(|| DEFAULT_WORKBOOK.to_owned());
-    let workbook = part(&archive, &workbook_path)?.ok_or(t!("preview-table-invalid"))?;
+    let table = read_archive(&archive);
+    // 解压量超过上限时读不出的部件被当作没有：不显示缺了内容的工作簿，直接说明过大。
+    if archive.exceeded() {
+        return Err(t!("preview-table-too-large").to_owned());
+    }
+    table
+}
+
+/// 读打开的 xlsx 包 `archive`，见 [`read`]。
+fn read_archive(archive: &Archive<'_>) -> Result<Table, String> {
+    let workbook_path = package_target(archive).unwrap_or_else(|| DEFAULT_WORKBOOK.to_owned());
+    let workbook = part(archive, &workbook_path)?.ok_or(t!("preview-table-invalid"))?;
     let workbook = parse(&workbook, &workbook_path)?;
-    let relations = relations(&archive, &workbook_path)?;
+    let relations = relations(archive, &workbook_path)?;
 
     let date1904 = workbook
         .descendants()
@@ -44,14 +58,14 @@ pub(super) fn read(bytes: &[u8]) -> Result<Table, String> {
             .map(|(_, target)| target.clone())
     };
     let shared = match related("/sharedStrings") {
-        Some(path) => match part(&archive, &path)? {
-            Some(bytes) => shared_strings(&parse(&bytes, &path)?),
+        Some(path) => match part(archive, &path)? {
+            Some(bytes) => shared_strings(text(&bytes, &path)?).ok_or_else(|| damaged(&path))?,
             None => Vec::new(),
         },
         None => Vec::new(),
     };
     let formats = match related("/styles") {
-        Some(path) => match part(&archive, &path)? {
+        Some(path) => match part(archive, &path)? {
             Some(bytes) => number_formats(&parse(&bytes, &path)?),
             None => Vec::new(),
         },
@@ -64,6 +78,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Table, String> {
     };
 
     let mut sheets = Vec::new();
+    // 一个工作表文件只读一次：工作簿可以把同一个文件列为任意多张工作表，每张各占一份内存。
+    let mut read = std::collections::HashSet::new();
     for node in workbook
         .descendants()
         .filter(|n| n.tag_name().name() == "sheet")
@@ -78,14 +94,15 @@ pub(super) fn read(bytes: &[u8]) -> Result<Table, String> {
         let Some((kind, path)) = id.and_then(|id| relations.get(id)) else {
             continue;
         };
-        if !kind.ends_with("/worksheet") {
+        if !kind.ends_with("/worksheet") || !read.insert(path.as_str()) {
             continue;
         }
-        let Some(bytes) = part(&archive, path)? else {
+        let Some(bytes) = part(archive, path)? else {
             continue;
         };
         let name = node.attribute("name").unwrap_or_default().to_owned();
-        sheets.push(worksheet(&parse(&bytes, path)?, name, &context));
+        let sheet = worksheet(text(&bytes, path)?, name, &context);
+        sheets.push(sheet.ok_or_else(|| damaged(path))?);
     }
     if sheets.is_empty() {
         return Err(t!("preview-table-no-sheets").to_owned());
@@ -93,8 +110,14 @@ pub(super) fn read(bytes: &[u8]) -> Result<Table, String> {
     Ok(Table { sheets })
 }
 
+/// 包中的 `path` 损坏时给用户看的原因。
+fn damaged(path: &str) -> String {
+    t!("preview-office-damaged", part = path.to_owned())
+}
+
 /// 读工作表时用到的、工作簿级的公共数据。
-struct Context {
+#[derive(Default)]
+pub(super) struct Context {
     /// 共享字符串表。
     shared: Vec<String>,
     /// 各单元格样式（按样式序号）的数字格式。
@@ -119,24 +142,41 @@ pub(super) enum NumberFormat {
 }
 
 /// 共享字符串表：每项是一段文字，由 `<si>` 中各段 `<t>` 连成，不含注音 `<rPh>`。
-fn shared_strings(doc: &Document<'_>) -> Vec<String> {
-    doc.root_element()
-        .children()
-        .filter(|n| n.tag_name().name() == "si")
-        .map(|si| rich_text(si))
-        .collect()
-}
-
-/// `node` 中各段 `<t>` 文字连起来，跳过注音 `<rPh>`。
-fn rich_text(node: Node<'_, '_>) -> String {
-    let mut text = String::new();
-    for t in node.descendants().filter(|n| n.tag_name().name() == "t") {
-        if t.ancestors().any(|a| a.tag_name().name() == "rPh") {
-            continue;
+fn shared_strings(xml: &str) -> Option<Vec<String>> {
+    let mut strings = Vec::new();
+    let mut current: Option<String> = None;
+    let (mut reading, mut phonetic) = (false, 0usize);
+    let mut tokens = Tokens::new(xml);
+    for token in &mut tokens {
+        match token {
+            Token::Open {
+                name: "si", empty, ..
+            } => match empty {
+                true => strings.push(String::new()),
+                false => current = Some(String::new()),
+            },
+            Token::Open {
+                name: "rPh",
+                empty: false,
+                ..
+            } => phonetic += 1,
+            Token::Open {
+                name: "t",
+                empty: false,
+                ..
+            } => reading = phonetic == 0,
+            Token::Text(text) if reading => {
+                if let Some(current) = &mut current {
+                    current.push_str(&text);
+                }
+            }
+            Token::Close("t") => reading = false,
+            Token::Close("rPh") => phonetic = phonetic.saturating_sub(1),
+            Token::Close("si") => strings.extend(current.take()),
+            _ => {}
         }
-        text.push_str(t.text().unwrap_or_default());
     }
-    text
+    tokens.well_formed().then_some(strings)
 }
 
 /// 样式表中各单元格样式（`cellXfs` 中的 `xf`，按顺序）的数字格式。
@@ -187,6 +227,30 @@ fn builtin(id: u32) -> NumberFormat {
     }
 }
 
+/// 不计入比例的空单元格数（个），见 [`PADDING_RATIO`]。
+///
+/// 取 2²⁴ 个，结束位置共占 64 MiB：较小的工作表不论多稀疏都完整读取。
+const PADDING_BASE: usize = 1 << 24;
+
+/// 超过 [`PADDING_BASE`] 之后，每个有内容的单元格允许多保存的空单元格数（个）。
+///
+/// 一行里靠后的单元格之前的空单元格都要保存，各占 4 字节，而文件里不占任何字节：只在最后
+/// 一列写一个单元格的行，一行 35 字节就要求 64 KiB。取自调参：15 相当于每 16 列只有 1 列有
+/// 内容，比这更稀疏的大表读到上限为止并标记为没有读完。
+const PADDING_RATIO: usize = 15;
+
+/// 一张工作表最多读取的合并区域数（个）。
+///
+/// 预览在绘制每一帧、测量每一列时都要在合并区域中查找，耗时与个数成正比。取自调参：1 万个
+/// 远超实际的工作表，查找仍在一帧的时间以内。
+const MAX_MERGES: usize = 10_000;
+
+/// 百分比格式最多保留的小数位数（位）。
+///
+/// 位数取自文件中的格式代码；`f64` 只有约 17 位有效数字，更多的位数全是 0，位数极大时格式化
+/// 还会失败。30 位是电子表格软件的数字格式允许的最大小数位数。
+const MAX_DECIMALS: usize = 30;
+
 /// 自定义格式代码 `code` 对应的格式：去掉引号中的文字、方括号中的条件和颜色、转义的字符后，
 /// 有年、日或月是日期，有时、秒是时间，有 `%` 是百分比。
 pub(super) fn classify(code: &str) -> NumberFormat {
@@ -229,86 +293,201 @@ pub(super) fn classify(code: &str) -> NumberFormat {
         let decimals = plain.split_once('.').map_or(0, |(_, rest)| {
             rest.chars().take_while(|&c| c == '0').count()
         });
-        NumberFormat::Percent(decimals)
+        NumberFormat::Percent(decimals.min(MAX_DECIMALS))
     } else {
         NumberFormat::General
     }
 }
 
-/// 读一张工作表。
-fn worksheet(doc: &Document<'_>, name: String, context: &Context) -> Sheet {
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut truncated = false;
-    let Some(data) = doc
-        .descendants()
-        .find(|n| n.tag_name().name() == "sheetData")
-    else {
-        return Sheet::from_rows(name, rows, false);
-    };
-    let mut next_row = 0;
-    for row in data.children().filter(|n| n.tag_name().name() == "row") {
-        let index = row
-            .attribute("r")
-            .and_then(|r| r.parse::<usize>().ok())
-            .and_then(|r| r.checked_sub(1))
-            .unwrap_or(next_row);
-        next_row = index + 1;
-        if index >= MAX_ROWS {
-            truncated = true;
-            break;
-        }
-        let mut cells = Vec::new();
-        let mut next_column = 0;
-        for cell in row.children().filter(|n| n.tag_name().name() == "c") {
-            let column = cell
-                .attribute("r")
-                .and_then(column_of)
-                .unwrap_or(next_column);
-            next_column = column + 1;
-            if column >= MAX_COLUMNS {
-                truncated = true;
-                break;
-            }
-            let value = cell_text(cell, context);
-            if value.is_empty() {
-                continue;
-            }
-            if cells.len() <= column {
-                cells.resize(column + 1, String::new());
-            }
-            cells[column] = value;
-        }
-        if rows.len() <= index {
-            rows.resize(index + 1, Vec::new());
-        }
-        rows[index] = cells;
-    }
-    let mut sheet = Sheet::from_rows(name, rows, truncated);
-    sheet.merges = merges(doc, sheet.rows.len());
-    // 合并区域伸到有文字的列之外时，列数按合并区域算，区域完整显示。
-    let widest = sheet.merges.iter().map(|m| m.right + 1).max().unwrap_or(0);
-    sheet.columns = sheet.columns.max(widest);
-    sheet
+/// 正在读的一个单元格。
+#[derive(Default)]
+struct Cell {
+    /// 列号（从 0 起）。
+    column: usize,
+    /// 类型（属性 `t`）；没有该属性时为空。
+    kind: String,
+    /// 样式序号（属性 `s`）。
+    style: Option<usize>,
+    /// `<v>` 中的文字。
+    value: String,
+    /// `<is>` 中各段 `<t>` 连成的文字。
+    inline: String,
 }
 
-/// 工作表中的合并区域（`<mergeCell ref="A1:C2"/>`）；只保留从前 `rows` 行开始的、在列数
-/// 上限以内的区域，伸到 `rows` 行之外的截到最后一行。
-fn merges(doc: &Document<'_>, rows: usize) -> Vec<Area> {
-    doc.descendants()
-        .filter(|n| n.tag_name().name() == "mergeCell")
-        .filter_map(|n| {
-            let (from, to) = n.attribute("ref")?.split_once(':')?;
-            let (top, left) = cell_of(from)?;
-            let (bottom, right) = cell_of(to)?;
-            let merge = Area {
-                top: top.min(bottom),
-                left: left.min(right),
-                bottom: top.max(bottom).min(rows.saturating_sub(1)),
-                right: left.max(right).min(MAX_COLUMNS - 1),
-            };
-            (merge.top < rows && merge.left < MAX_COLUMNS).then_some(merge)
-        })
-        .collect()
+/// 读一张工作表。
+///
+/// 行、单元格通常按行号、列号升序写出，逐行追加；行号小于已有行数的行先记下，读完后放回
+/// 所在的位置。
+pub(super) fn worksheet(xml: &str, name: String, context: &Context) -> Option<Sheet> {
+    let mut rows = Rows::default();
+    let mut truncated = false;
+    let mut late: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut merges: Vec<Area> = Vec::new();
+    // 当前行各列的文字，逐行重复使用；`used` 是当前行用到的列数。
+    let (mut cells, mut used): (Vec<String>, usize) = (Vec::new(), 0);
+    // 当前行的行号，不在行中或该行超出上限时为 `None`；`next` 是没有写行号、列号时的默认值。
+    let (mut row, mut next_row, mut next_column) = (None, 0usize, 0usize);
+    let mut cell: Option<Cell> = None;
+    let (mut in_value, mut in_inline, mut in_text, mut phonetic) = (false, false, false, 0usize);
+    // 已保存的有内容的单元格数和空单元格数，见 `PADDING_BASE`。
+    let (mut filled, mut padding, mut sparse) = (0usize, 0usize, false);
+    let mut end_row = |index: usize, cells: &mut [String], rows: &mut Rows| {
+        let written = cells.iter().filter(|cell| !cell.is_empty()).count();
+        filled += written;
+        padding += cells.len() - written;
+        // 空单元格远多于有内容的：之后的行不再读，工作表记为没有读完。
+        sparse |= padding > PADDING_BASE + PADDING_RATIO * filled;
+        if sparse {
+            return;
+        }
+        if index < rows.len() {
+            late.insert(index, cells.to_vec());
+            return;
+        }
+        while rows.len() < index {
+            rows.end_row();
+        }
+        cells.iter().for_each(|cell| rows.push(cell));
+        rows.end_row();
+    };
+    let mut tokens = Tokens::new(xml);
+    for token in &mut tokens {
+        match token {
+            Token::Open {
+                name: "row",
+                attributes,
+                empty,
+            } => {
+                let index = attribute(attributes, "r")
+                    .and_then(|r| r.parse::<usize>().ok())
+                    .and_then(|r| r.checked_sub(1))
+                    .unwrap_or(next_row);
+                next_row = index + 1;
+                cells[..used].iter_mut().for_each(String::clear);
+                (used, next_column) = (0, 0);
+                row = (index < MAX_ROWS).then_some(index);
+                truncated |= row.is_none();
+                if let Some(index) = row.filter(|_| empty) {
+                    end_row(index, &mut cells[..0], &mut rows);
+                    row = None;
+                }
+            }
+            Token::Open {
+                name: "c",
+                attributes,
+                empty,
+            } if row.is_some() => {
+                let column = attribute(attributes, "r")
+                    .and_then(|r| column_of(&r))
+                    .unwrap_or(next_column);
+                next_column = column + 1;
+                if column >= MAX_COLUMNS {
+                    truncated = true;
+                    continue;
+                }
+                let style = attribute(attributes, "s").and_then(|s| s.parse().ok());
+                let kind = attribute(attributes, "t")
+                    .map(Cow::into_owned)
+                    .unwrap_or_default();
+                cell = (!empty).then(|| Cell {
+                    column,
+                    kind,
+                    style,
+                    ..Cell::default()
+                });
+            }
+            Token::Open {
+                name: "v",
+                empty: false,
+                ..
+            } => in_value = cell.is_some(),
+            Token::Open {
+                name: "is",
+                empty: false,
+                ..
+            } => in_inline = cell.is_some(),
+            Token::Open {
+                name: "rPh",
+                empty: false,
+                ..
+            } => phonetic += 1,
+            Token::Open {
+                name: "t",
+                empty: false,
+                ..
+            } => in_text = in_inline && phonetic == 0,
+            // 合并区域的个数取自文件，绘制和量列宽时逐个比较：超过上限的不再记。
+            Token::Open {
+                name: "mergeCell", ..
+            } if merges.len() >= MAX_MERGES => truncated = true,
+            Token::Open {
+                name: "mergeCell",
+                attributes,
+                ..
+            } => {
+                let area = attribute(attributes, "ref").and_then(|range| {
+                    let (from, to) = range.split_once(':')?;
+                    let ((top, left), (bottom, right)) = (cell_of(from)?, cell_of(to)?);
+                    Some(Area {
+                        top: top.min(bottom),
+                        left: left.min(right),
+                        bottom: top.max(bottom),
+                        right: left.max(right),
+                    })
+                });
+                merges.extend(area);
+            }
+            Token::Text(text) => match &mut cell {
+                Some(cell) if in_value => cell.value.push_str(&text),
+                Some(cell) if in_text => cell.inline.push_str(&text),
+                _ => {}
+            },
+            Token::Close("v") => in_value = false,
+            Token::Close("t") => in_text = false,
+            Token::Close("is") => in_inline = false,
+            Token::Close("rPh") => phonetic = phonetic.saturating_sub(1),
+            Token::Close("c") => {
+                if let Some(cell) = cell.take() {
+                    if cells.len() <= cell.column {
+                        cells.resize(cell.column + 1, String::new());
+                    }
+                    used = used.max(cell.column + 1);
+                    cells[cell.column].clear();
+                    write_cell(&mut cells[cell.column], &cell, context);
+                }
+            }
+            Token::Close("row") => {
+                if let Some(index) = row.take() {
+                    end_row(index, &mut cells[..used], &mut rows);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !tokens.well_formed() {
+        return None;
+    }
+    let mut sheet = rows.finish(name, truncated || sparse);
+    if !late.is_empty() {
+        sheet = sheet.with_rows(&late);
+    }
+    // 合并区域只保留从已读的行开始、在列数上限以内的，伸到最后一行之外的截到最后一行。
+    let count = sheet.row_count();
+    merges.retain(|m| m.top < count && m.left < MAX_COLUMNS);
+    for merge in &mut merges {
+        merge.bottom = merge.bottom.min(count.saturating_sub(1));
+        merge.right = merge.right.min(MAX_COLUMNS - 1);
+    }
+    sheet.set_merges(merges);
+    // 合并区域伸到有文字的列之外时，列数按合并区域算，区域完整显示。
+    let widest = sheet
+        .merges()
+        .iter()
+        .map(|m| m.right + 1)
+        .max()
+        .unwrap_or(0);
+    sheet.columns = sheet.columns.max(widest);
+    Some(sheet)
 }
 
 /// 单元格引用（如 `B3`）对应的（行号，列号），都从 0 起。
@@ -331,35 +510,31 @@ pub(super) fn column_of(reference: &str) -> Option<usize> {
     letters.checked_sub(1)
 }
 
-/// 单元格 `cell` 按 `context` 中的共享字符串和样式显示的文字。
-fn cell_text(cell: Node<'_, '_>, context: &Context) -> String {
-    let child = |name: &str| cell.children().find(|n| n.tag_name().name() == name);
-    let value = child("v").and_then(|v| v.text()).unwrap_or_default();
-    match cell.attribute("t") {
-        Some("s") => value
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| context.shared.get(i))
-            .cloned()
-            .unwrap_or_default(),
-        Some("inlineStr") => child("is").map(rich_text).unwrap_or_default(),
-        Some("b") => match value.trim() {
-            "1" => "TRUE".to_owned(),
-            "0" => "FALSE".to_owned(),
-            other => other.to_owned(),
-        },
-        Some("str" | "e" | "d") => value.to_owned(),
+/// 把单元格 `cell` 按 `context` 中的共享字符串和样式显示的文字写入 `out`。
+fn write_cell(out: &mut String, cell: &Cell, context: &Context) {
+    let value = cell.value.as_str();
+    match cell.kind.as_str() {
+        "s" => {
+            let shared = value.trim().parse::<usize>().ok();
+            out.push_str(
+                shared
+                    .and_then(|i| context.shared.get(i))
+                    .map_or("", String::as_str),
+            );
+        }
+        "inlineStr" => out.push_str(&cell.inline),
+        "b" => out.push_str(match value.trim() {
+            "1" => "TRUE",
+            "0" => "FALSE",
+            other => other,
+        }),
+        "str" | "e" | "d" => out.push_str(value),
         _ => {
-            let format = cell
-                .attribute("s")
-                .and_then(|s| s.parse::<usize>().ok())
-                .and_then(|s| context.formats.get(s))
-                .copied()
+            let format = (cell.style.and_then(|s| context.formats.get(s)).copied())
                 .unwrap_or(NumberFormat::General);
             match value.trim().parse::<f64>() {
-                Ok(number) => format_number(number, format, context.date1904),
-                Err(_) => value.to_owned(),
+                Ok(number) => out.push_str(&format_number(number, format, context.date1904)),
+                Err(_) => out.push_str(value),
             }
         }
     }

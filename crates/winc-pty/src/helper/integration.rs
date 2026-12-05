@@ -2,13 +2,9 @@
 //! 脚本里再读取用户自己的配置。
 //!
 //! zsh 换 `ZDOTDIR`，bash 用 `--rcfile`，fish 把 winc 的目录加到 `XDG_DATA_DIRS`。脚本编进辅助
-//! 进程，启动前内容不一致时（旧版本留下的、被改过的）重写；写不进去或不认识的 shell 不注入，只是
-//! 没有命令块。
-//!
-//! 每个 shell 另外获得一个随机数（`WINC_NONCE`，脚本读取后即删除），报告命令行时附带该随机数。
-//!
-//! Windows 上仅注入 WSL 发行版的默认 shell（`inject_wsl`）。脚本保存在 Windows 的配置目录，发行版
-//! 通过 `wslpath` 换算路径后读取，因此不在发行版内写入文件。
+//! 进程，启动前内容不一致时重写；写不进去或不认识的 shell 不注入，只是没有命令块。每个 shell
+//! 另获一个随机数（`WINC_NONCE`，脚本读取后即删除），报告命令行时附带。Windows 上仅注入 WSL
+//! 发行版的默认 shell（`inject_wsl`），脚本经 `wslpath` 换算路径后读取，不在发行版内写入文件。
 
 use std::fs;
 use std::io;
@@ -29,12 +25,13 @@ const WSL: &[(&str, &str)] = winc_pty::scripts::LAUNCH;
 /// 命令写成单行，避免换行符经 `wsl.exe` 的命令行传递时发生变化。脚本不可读时（如发行版未挂载
 /// Windows 磁盘）启动不带集成的 shell，终端仍可使用。
 #[cfg(any(windows, test))]
-const WSL_RUN: &str = r#"d=$(wslpath -u "$0" 2>/dev/null) && [ -r "$d/wsl.sh" ] && exec sh "$d/wsl.sh" "$d"; unset WINC_NONCE; exec "${SHELL:-/bin/sh}" -l"#;
+const WSL_RUN: &str = r#"d=$(wslpath -u "$0" 2>/dev/null) && [ -r "$d/wsl.sh" ] && exec sh "$d/wsl.sh" "$d"; unset WINC_NONCE WINC_PYTHON; exec "${SHELL:-/bin/sh}" -l"#;
 
 /// 通过 `WSLENV` 从 Windows 传给发行版的环境变量：集成脚本用到的变量，以及程序据此判断终端能力的
 /// 变量。
 #[cfg(any(windows, test))]
-const WSL_ENV: &[u8] = b"WINC_NONCE:WINC_PROMPT:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION";
+const WSL_ENV: &[u8] =
+    b"WINC_NONCE:WINC_PROMPT:WINC_PYTHON:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION";
 
 /// 环境变量表，每项是（键，值）。
 type Env = Vec<(Vec<u8>, Vec<u8>)>;

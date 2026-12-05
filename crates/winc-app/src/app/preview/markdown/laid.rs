@@ -7,12 +7,25 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use winc_preview::markdown::Block;
 use winc_render::{Color, Frame, Rect};
-use winc_typeset::{Colors, Cx, Env, Item, LaidBlock, Out, Raw, Span, margins};
+use winc_typeset::{Colors, Cx, Drift, Env, Item, LaidBlock, Out, Raw, Span, margins};
 
 pub(crate) use winc_typeset::{DETAILS, Memo};
 
 use crate::app::{App, Focus};
+
+/// 块中是否有开合状态（`<details>` 折叠块、mermaid 图）：这样的块按内容相同的块中的序号区分
+/// 开合状态（见 `Cx::repeat`）。
+fn has_toggles(block: &Block) -> bool {
+    match block {
+        Block::Details { .. } => true,
+        Block::Code { lang, .. } => lang == "mermaid",
+        Block::Quote(_, inner) | Block::Footnote(_, inner) => inner.iter().any(has_toggles),
+        Block::List(_, items) => (items.iter()).any(|item| item.blocks.iter().any(has_toggles)),
+        _ => false,
+    }
+}
 
 /// 正文字号与编辑器字号之比：编辑器字号 13 逻辑像素时，正文为 16 逻辑像素。
 pub(crate) const BASE_RATIO: f32 = 16.0 / 13.0;
@@ -338,6 +351,10 @@ pub(crate) fn lay_out(
         cell: None,
         preedit: false,
         line_numbers: key.numbers,
+        tall: f32::INFINITY,
+        repeat: 0,
+        toggles: HashMap::new(),
+        bleed: (0.0, 0.0),
     };
     let env = Env {
         color: cx.colors.text,
@@ -347,7 +364,19 @@ pub(crate) fn lay_out(
     let mut tops = Vec::with_capacity(parsed.blocks.len());
     let mut starts = Vec::with_capacity(parsed.blocks.len());
     let (mut y, mut below, mut chars) = (0.0, None, 0);
+    // 内容相同、有开合状态的块从第二个起使用不同的键，各自记录开合状态；其余的块内容相同时
+    // 共用排版结果。
+    let mut repeats: HashMap<u64, u32> = HashMap::new();
     for (i, (block, &hash)) in parsed.blocks.iter().zip(&parsed.hashes).enumerate() {
+        let repeat = match has_toggles(block) {
+            true => *repeats.entry(hash).and_modify(|n| *n += 1).or_insert(0),
+            false => 0,
+        };
+        let hash = match repeat {
+            0 => hash,
+            n => winc_typeset::memo_key(|h| std::hash::Hash::hash(&(hash, n), h)),
+        };
+        cx.repeat = repeat;
         let raw = raw.as_ref().filter(|r| r.0 == i);
         // 显示原文的块换一个键存：光标离开后同样内容的块要重新按排版显示。
         let hash = match raw {
@@ -369,12 +398,14 @@ pub(crate) fn lay_out(
                     Arc::clone(text),
                     leaf.clone(),
                     *parsed_end,
+                    Drift::NONE,
                     *caret,
                     *prose,
                     preedit.clone(),
                 )
             });
             cx.preedit = false;
+            cx.toggles.clear();
             cx.cell = None;
             let mut flow = cx.block(block, 0.0, 0.0, key.width, env, &mut out);
             // 光标所在的叶子块在块里没有找到（写在列表里的公式这类没有原文对照的块）：整个

@@ -94,7 +94,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
 
 #[test]
 fn a_proxy_already_in_the_environment_is_left_alone() {
-    let mut command = Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     command.env("HTTPS_PROXY", "http://mine:1");
     apply(&mut command);
     let vars: Vec<_> = command.get_envs().collect();
@@ -102,7 +102,7 @@ fn a_proxy_already_in_the_environment_is_left_alone() {
 
     // 关掉跟随以后什么都不设。
     follow_system_proxy(false);
-    let mut command = Command::new("git");
+    let mut command = crate::test_util::quiet(Command::new("git"));
     apply(&mut command);
     assert_eq!(command.get_envs().count(), 0);
     follow_system_proxy(true);

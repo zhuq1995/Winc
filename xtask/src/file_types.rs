@@ -10,7 +10,7 @@ fn release_file(name: &str) -> String {
 }
 
 /// `installer.nsi` 的 `ForEachFileType` 里列出的扩展名。
-fn nsis_types() -> Vec<String> {
+pub(crate) fn nsis_types() -> Vec<String> {
     let script = release_file("windows/installer.nsi");
     let (_, rest) = script.split_once("!macro ForEachFileType Action").unwrap();
     let (body, _) = rest.split_once("!macroend").unwrap();

@@ -13,7 +13,8 @@ fn history_diff(name: &str, old: &str, new: &str) -> (App, PathBuf) {
         DiffSide::new("old", old, None, language),
         DiffSide::new("new", new, None, language),
     );
-    app.editor.show_diff_in(None, "vim.txt (history)", view);
+    app.editor
+        .show_diff_in(None, "vim.txt (history)", view, None);
     app.focus = Focus::Editor;
     paint(&mut app);
     (app, dir)
@@ -182,7 +183,8 @@ fn the_editable_side_shows_the_modal_caret_and_saves_its_document() {
         ),
     );
     diff.editing = true;
-    app.editor.show_diff_in(None, "vim.txt (worktree)", diff);
+    app.editor
+        .show_diff_in(None, "vim.txt (worktree)", diff, None);
     app.focus = Focus::Editor;
     paint(&mut app);
     keys(&mut app, "ggj");

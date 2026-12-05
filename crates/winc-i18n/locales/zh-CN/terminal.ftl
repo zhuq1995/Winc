@@ -13,6 +13,8 @@ terminal-module-disabled = 终端模块未启用
 
 terminal-helper-missing = 未找到终端组件，请重新安装 Winc
 terminal-helper-start-failed = 无法启动终端组件：{ $error }
+terminal-start-not-found = 未找到程序「{ $program }」
+terminal-start-failed = 无法启动「{ $program }」：{ $error }
 terminal-helper-exited = 终端组件已退出
 terminal-helper-version-mismatch = 终端组件的版本与 Winc 不一致，请重新安装 Winc
 terminal-process-exited = 进程已退出（退出码 { $code }）
