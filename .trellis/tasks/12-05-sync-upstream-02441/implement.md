@@ -15,8 +15,8 @@
 - [x] 1.4 `fork-preservation.md`：F01–F21 合并前列、目标上游处理；E01–E05；暂缓 5 条（`d966bb1c`、`b54f5000`、`c4ac2ba0`、`b34a24eb`、`ef7c443e`）。
 - [x] 1.5 F13 契约核对：菜单入口、忙碌可用、复制真实名称一致；上游多出与 `Rename`／`Delete` 同组及 `git-branch-copied` 提示，fork 测试 `branch_ops_are_grouped_with_separators` 断言独立分组 → 「上游等价（候选）」，分组取舍列入 1.7。
 - [x] 1.6 C2 研究 `research/c2-lsp-mount-points.md`：以 `c4ac2ba0^`（`630484be`）的每 `App` 形态为准，`hub.rs` 不取；fork 独有接入点为 F06 `finish_close`、F07 `advance_quit`、F01 `activate` 重置清单、`target_at` 判定顺序、workspace 依赖与 `catalog.rs` `FILES`；已写入 `design.md` 第 4 节。
-- [ ] 1.7 待决项征询用户：① 品牌 `e5a577a3` README 更名 CPUI 与 `29c77825` 赞助链接；② F20 打包 `f710085c` ARM64、`4480c357`／`c97ca6f3` 静态 CRT（含 `.cargo/config.toml`）、`b0a57f6f` appcast、`389a63be` 签名密钥环境；③ F13 是否采用上游分组与提示；④ `a88d32b7` 无标签时「关闭标签页」关窗口（fork 为项目级关闭，窗口关闭走 F07）。
-- [ ] 1.8 **评审门**：向用户报告 `merge-report.md` 结论与建议方案，确认后进入第 2 步。
+- [x] 1.7 待决项征询用户（2026-12-05）：① 品牌 `e5a577a3`／`29c77825` → 不取，登记 E06；② F20 `f710085c`、`4480c357`／`c97ca6f3`、`b0a57f6f`、`389a63be` → 全部不取，登记 E04 待决；③ F13 → 采用上游分组与提示，改「上游等价」；④ `a88d32b7` → 不取。决定写入 `fork-preservation.md`「用户决定」节与 `merge-report.md` 2.5。
+- [x] 1.8 **评审门**：用户回复「实施」确认方案 A；`54717e6c`／`43355d47` 工作流仓库条件按建议不取。下一步先执行 11-30 阶段 2–4（第 0 步前置），再回到第 2 步建分支。
 
 ## 2. 建分支
 
