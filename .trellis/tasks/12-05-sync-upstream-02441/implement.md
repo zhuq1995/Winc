@@ -9,19 +9,13 @@
 
 ## 1. 研究与报告（只读，确认前不改代码）
 
-- [ ] 1.1 固定范围：`git rev-parse HEAD`、`git fetch upstream --prune`、`git rev-list --left-right --count HEAD...upstream/main`、`git log --no-merges --oneline v0.2.145..fcd78edf | wc -l`（期望 298）。
-- [ ] 1.2 逐提交分类表写入 `research/commit-tiers.md`：每条 `sha`、主题、触碰 crate、A／B／C 路径初分、最终判定（可移植／同文件迁就／依赖窗口结构／与自有功能重叠／排除）、备注。生成命令：
-
-  ```bash
-  git log --no-merges --reverse --pretty='%h %s' v0.2.145..fcd78edf
-  git show --stat --format= <sha>          # 逐条查看触碰文件
-  ```
-
-- [ ] 1.3 按 `.agents/skills/winc-merge-upstream/references/merge-report.md` 写 `merge-report.md`：范围、上游功能清单、自有功能影响面（逐 F：本轮是否改实现文件、上游等价、风险、保留方式）、冲突范围（仅记录整仓预演结果与不采用的原因）、验证方案、建议方案。
-- [ ] 1.4 写 `fork-preservation.md`：F01–F21 每行的合并前实现与测试、目标上游处理、合并后实现与检查结果、状态；E01–E05 登记；新增暂缓项（`d966bb1c`、`b54b5000`、`c4ac2ba0`、`b34a24eb`、`ef7c443e`）。
-- [ ] 1.5 F13 契约核对：对照 fork `BranchOp::CopyName` 与上游 `upstream/main:crates/winc-app/src/app/git/branch.rs` 的菜单入口、可用条件、复制内容；结论写入保留表。
-- [ ] 1.6 C2 研究：列出上游 LSP 在 `app.rs`／`lifecycle/*`／`input/*` 的挂载字段与生命周期函数，映射到 fork `Project`／`Request::CloseProject`／`deferred_close`；写入 `design.md` 第 4 节。
-- [ ] 1.7 两个待决项征询用户：`e5a577a3` README 更名 CPUI 与 `29c77825` 赞助链接；`release-windows.yml`／`release/windows/*` 的 ARM64、静态 CRT、appcast 取舍。
+- [x] 1.1 固定范围：`HEAD` = `93f2a3f0`（研究基线，建分支时以 0.1 的 `dev` HEAD 为 `old_dev`）；`upstream/main` = `fcd78edf`；`rev-list --left-right --count` = 71／1271；非 merge 提交 298。
+- [x] 1.2 逐提交分类表 `research/commit-tiers.md`（298 行：A 40／B 108／C 150；feat 95）。生成脚本 `%TEMP%\tiers.py`，路径规则见 `research/tier-regex.txt`。
+- [x] 1.3 `merge-report.md`：范围、上游功能清单（2.1–2.6）、自有功能影响面、冲突范围（整仓预演 141 个冲突文件，不采用）、验证方案、建议方案。
+- [x] 1.4 `fork-preservation.md`：F01–F21 合并前列、目标上游处理；E01–E05；暂缓 5 条（`d966bb1c`、`b54f5000`、`c4ac2ba0`、`b34a24eb`、`ef7c443e`）。
+- [x] 1.5 F13 契约核对：菜单入口、忙碌可用、复制真实名称一致；上游多出与 `Rename`／`Delete` 同组及 `git-branch-copied` 提示，fork 测试 `branch_ops_are_grouped_with_separators` 断言独立分组 → 「上游等价（候选）」，分组取舍列入 1.7。
+- [x] 1.6 C2 研究 `research/c2-lsp-mount-points.md`：以 `c4ac2ba0^`（`630484be`）的每 `App` 形态为准，`hub.rs` 不取；fork 独有接入点为 F06 `finish_close`、F07 `advance_quit`、F01 `activate` 重置清单、`target_at` 判定顺序、workspace 依赖与 `catalog.rs` `FILES`；已写入 `design.md` 第 4 节。
+- [ ] 1.7 待决项征询用户：① 品牌 `e5a577a3` README 更名 CPUI 与 `29c77825` 赞助链接；② F20 打包 `f710085c` ARM64、`4480c357`／`c97ca6f3` 静态 CRT（含 `.cargo/config.toml`）、`b0a57f6f` appcast、`389a63be` 签名密钥环境；③ F13 是否采用上游分组与提示；④ `a88d32b7` 无标签时「关闭标签页」关窗口（fork 为项目级关闭，窗口关闭走 F07）。
 - [ ] 1.8 **评审门**：向用户报告 `merge-report.md` 结论与建议方案，确认后进入第 2 步。
 
 ## 2. 建分支
@@ -31,8 +25,8 @@
 
 ## 3. 批次 A（独立 crate）
 
-- [ ] 3.1 A1 `winc-lsp`：`git diff --name-status v0.2.145 fcd78edf -- crates/winc-lsp` 确认全部为新增后 `git checkout fcd78edf -- crates/winc-lsp`；取 `Cargo.toml` workspace 成员与 `Cargo.lock` 对应 hunk；`cargo test -p winc-lsp`。
-- [ ] 3.2 A2 其余 A 类（48 条减 A1）：按 `research/commit-tiers.md` 顺序逐条 `git diff <sha>^ <sha> -- <path>... | git apply --reject --whitespace=nowarn`，`.rej` 手工落地；每条 `cargo test -p <crate>`。
+- [ ] 3.1 A1 `winc-lsp`：`git diff --name-status v0.2.145 fcd78edf -- crates/winc-lsp` 确认全部为新增后 `git checkout fcd78edf -- crates/winc-lsp`；workspace `Cargo.toml` 取 `winc-lsp`、`globset`、`windows-sys = "0.59"` 条目，`crates/winc-app/Cargo.toml:70` 的本地 `windows-sys` 改为 `workspace = true` 并保留 feature 列表；`crates/winc-editor/Cargo.toml` 加 `winc-lsp.workspace = true`；取 `Cargo.lock` 对应 hunk；`cargo test -p winc-lsp`、`cargo check --target x86_64-unknown-linux-musl -p winc-lsp`。
+- [ ] 3.2 A2 其余 A 类（40 条减 A1）：按 `research/commit-tiers.md` 顺序逐条 `git diff <sha>^ <sha> -- <path>... | git apply --reject --whitespace=nowarn`，`.rej` 手工落地；每条 `cargo test -p <crate>`。
 - [ ] 3.3 A 批门禁：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace --no-fail-fast`，与 `target/baseline/test-02441.log` 比对。
 - [ ] 3.4 更新保留表中独立 crate 相关行；提交。
 
@@ -44,7 +38,8 @@
 ## 5. 批次 C（触碰 F 文件）
 
 - [ ] 5.1 C1 非窗口类：Git log／compare、分支菜单、终端 dock、主题、设置页、i18n。逐 hunk：F 所在 hunk 保留 fork，其余取上游；每条记录取与不取的 hunk。
-- [ ] 5.2 C2 LSP 在 winc-app 的接入：按 1.6 的映射落到 `Project` 层级；不取跨窗口共享；关闭项目时 shutdown。
+- [ ] 5.2 C2a LSP 在 winc-app 的接入：`git checkout 630484be -- crates/winc-app/src/app/lsp.rs crates/winc-app/src/app/lsp/ crates/winc-app/src/view/lsp.rs` 与 `crates/winc-i18n/locales/{en-US,zh-CN}/lsp.ftl`（fork 不存在的文件，不含 F）；`catalog.rs` `FILES` 加 `"lsp"`；`Shared` 加 `lsp_asked`；`Project` 加 `lsp: lsp::Manager`；钩子按 `design.md` 第 4 节逐 hunk 接入 `app.rs`、`lifecycle/{startup,events,window,notice,closing}.rs`、`input/*`、`keymap/*`、`layout/settings.rs`、`app/settings*`、`view/settings.rs`。fork 独有三处：F06 `finish_close` 的 `CloseProject` 分支加 `stop_all_lsp()`；F07 `advance_quit` 对所有项目 `stop_all_lsp()` 并返回 `all(!lsp_running())`；F01 `activate` 重置清单加 LSP 悬停／提示清理。`target_at` 的 LSP 目标判定放在项目列表与 `sync_window_input` 之后。快照测试按 fork harness 重写。
+- [ ] 5.2b C2b c4ac2ba0 之后的 LSP 提交（`465b1be5`、`a2e301e9`、`db8350c0`、`da2439ef`、`36dcf82e`、`1866e218` 等）逐 hunk 移植到 C2a 形态；`hub.rs` 相关 hunk 不取。
 - [ ] 5.3 每批门禁同 3.3；`cargo test -p winc-app -- --list` 确认 F 功能测试被加载；F07／F08／F21 专项回归（实际窗口关闭、进程退出、重启恢复、原生命中交接）。
 - [ ] 5.4 `cargo check --target x86_64-unknown-linux-musl -p winc-app --all-targets`。
 - [ ] 5.5 **评审门**：逐个核对报告里「可移植」「同文件迁就」提交在结果中有对应实现；「依赖窗口结构」「排除」不在结果树中；向用户报告 F01–F21 结果。

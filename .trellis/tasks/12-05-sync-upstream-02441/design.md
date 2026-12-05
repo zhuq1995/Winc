@@ -4,8 +4,8 @@
 
 | 层 | 本轮处理 | 依据 |
 | --- | --- | --- |
-| 独立 crate（`winc-lsp` 新建、`winc-editor`、`winc-syntax`、`winc-preview`、`winc-pty`、`winc-typeset`、`winc-render`、`winc-config`、`winc-core`） | A 类 48 条逐条移植；`winc-lsp` 整目录取上游 | 不含 F 实现 |
-| `winc-app`／`winc-i18n` 非区文件（编辑器命令、Git 参数与批量读取、视图、设置页、i18n） | B 类 100 条逐条移植，只取不重叠 hunk | 不触碰 F 文件 |
+| 独立 crate（`winc-lsp` 新建、`winc-editor`、`winc-syntax`、`winc-preview`、`winc-pty`、`winc-typeset`、`winc-render`、`winc-config`、`winc-core`） | A 类 40 条逐条移植；`winc-lsp` 整目录取上游 | 不含 F 实现 |
+| `winc-app`／`winc-i18n` 非区文件（编辑器命令、Git 参数与批量读取、视图、设置页、i18n） | B 类 108 条逐条移植，只取不重叠 hunk | 不触碰 F 文件 |
 | F 实现文件（`winc.rs`、`app.rs`、`lifecycle/*`、`input/mouse/*`、`input/context_menu/*`、`git/commit/*`、`git/branch*`、`settings.rs`、`view/workspace/panel.rs`、`terminal.rs`、`theme.rs`、`workspace/*`、`locales/*/{workspace,git}.ftl`） | C 类逐 hunk：F 所在 hunk 保留 fork，其余取上游 | 红线「自有功能优先」 |
 | 上游多窗口结构（E02） | 不取，登记 | 一窗口一 `App` 与 fork 单窗口多项目不兼容 |
 | `.github/workflows/ci.yml`（E01）、`release/linux`（E03） | 不取 | 登记项 |
@@ -35,8 +35,9 @@
        ├─ 批次 B2  Git 参数处理（02630e3e、39de84e6、e47c4e9d）与批量读取（7db3991d、f7f71047、4eab7062）
        ├─ 批次 B3  LSP 编辑器侧（59b0c8ed、866b6e0c、f01098d9、384aa212、4e603c95）
        ├─ 批次 C1  Git log／compare／分支菜单／终端 dock／主题／设置页／i18n（非窗口类）
-       ├─ 批次 C2  LSP 在 winc-app 的接入（a2e301e9、bfdf06f1、664781db、f0758090、87d62f2f、5d1dc8ee 等）
-       └─ 登记暂缓：d966bb1c、b54b5000、c4ac2ba0、b34a24eb、ef7c443e
+       ├─ 批次 C2a LSP 在 winc-app 的接入：以 c4ac2ba0^（630484be）的每 App 形态取 app/lsp.rs、app/lsp/*、view/lsp.rs、lsp.ftl，再逐 hunk 接入 app.rs／lifecycle／input／keymap／settings
+       ├─ 批次 C2b c4ac2ba0 之后的 LSP 提交（465b1be5、a2e301e9、db8350c0、da2439ef 等）逐 hunk 移植到 C2a 形态；hub.rs 不取
+       └─ 登记暂缓：d966bb1c、b54f5000、c4ac2ba0、b34a24eb、ef7c443e
 ```
 
 - B 类提交以 v0.2.145 代码状态为基线，先补 11-30 阶段 2–4 可减少 hunk 冲突。
@@ -44,17 +45,28 @@
 
 ## 4. 与 fork 架构的接口
 
+依据：[research/c2-lsp-mount-points.md](research/c2-lsp-mount-points.md)（`P:` = `c4ac2ba0^` = `630484be`，最后一个「每 `App` 自持语言服务器」的上游提交）。
+
 | 上游挂载点（一窗口一 `App`） | fork 落点（单窗口多项目） | 处理 |
 | --- | --- | --- |
-| `App` 字段持有语言服务器管理器，关闭 `App` 时 shutdown | `Project` 持有按项目工作目录的语言服务器管理器，`Request::CloseProject`（F06）与 `deferred_close`（F07）时 shutdown | C2 研究阶段核对上游字段与生命周期后确定；跨窗口共享（c4ac2ba0）不取 |
-| `App` 级输入事件（`input/mouse`、`input/context_menu`）触发 LSP 请求 | `Shell::window_input`（F21）交接后的 `Project` 输入 | 逐 hunk，只取 LSP 分支，保留 fork 路由 |
-| 上游设置项新增（LSP 开关、服务器配置） | `settings.rs` 的 `== Some(true)` 判定风格（F10 规则） | 新增默认值按上游，记录到 `fork-features.md` |
-
+| `App.lsp: lsp::Manager`（`P: app.rs:1068`；`Manager.servers: HashMap<ServerKey, Server>` 直接持 `Client`） | `Project` 新增同名字段；`Shared` 只加 `lsp_asked: RefCell<HashSet<String>>`（`P: winc.rs:168`） | C2a 以 `P:` 形态为准；`hub.rs`、`Shared::lsp`、`deliver_lsp`、`focus` 不取（c4ac2ba0 暂缓） |
+| `UserEvent::Lsp(wake)`／`LspTask` 由所属 `App` 处理（`P: events.rs:510-511`） | `Winc::reserve` 发出的每项目 proxy（`winc.rs:408-416`）已把唤醒定向到所属 `Project::user_event`（`winc.rs:1029-1032` `recipient()`） | `winc.rs` 不加 LSP 分支 |
+| 关窗：`close_window_now` → `stop_all_lsp()`（`P: closing.rs:407-412`）；`drop_closed` 保留隐藏窗口直到服务器退出 | F06 `finish_close` 的 `CloseProject` 分支（`closing.rs:379-383`）在保存／终端确认之后、`project_closed = true` 之前调用 `stop_all_lsp()`；`request_close_project` 不动。`settle_projects` 照常立即 `retain(open)` | `stop_all_lsp` 是非阻塞握手（`client.rs:326-336`），写线程 3 s 后终止进程（Windows 作业对象 `KILL_ON_JOB_CLOSE`；Unix 进程组 `SIGKILL`）；`close_lsp_problems`／`forget_lsp_features` 在 `stop_lsp` 内完成 |
+| 退出：`advance_quit` 对首个窗口 `stop_all_lsp()` 并返回 `!shared.lsp.running()`（`U: winc.rs:762-765`；`P: winc.rs:690-692`） | F07 `advance_quit`（`winc.rs:525-580`）在回焦 `Quitting::active` 之前对所有项目 `stop_all_lsp()`，返回 `windows.iter().all(\|slot\| !slot.app.lsp_running())` 取代 `true`；`after_event` 继续 `settle` 直到 `Event::Stopped` 唤醒到达 | Unix 下这是避免孤儿服务器的唯一保障；`stop_all_lsp` 同时取消退出协商中回焦触发的 hover 请求 |
+| `Winc::activate` → `hub.focus(key)`（`U: winc.rs:571`） | F01 交接重置清单加 `dismiss_lsp_hover()`、`dismiss_lsp_tooltip()`、`overlays.tooltip.lsp_dismissed = false` | `App.lsp.hover/tip/tips` 与 `hits.lsp_*` 属于离开的项目；进入的项目在 `prepare_frame` → `track_lsp()` 重建 |
+| 输入：`Target::LspTip`／`Target::LspFix` 在 overlay 检查之后判定（`U: target.rs:436-474`） | `target_at` 中放在项目列表（F02 `project_list_at`）与 `sync_window_input`（F21）之后 | mouse／keyboard／wheel／context_menu 的 LSP 分支逐 hunk 加到 fork 对应文件 |
+| 钩子写在 fork 没有的 v0.2.145 文件里（`keymap/presets.rs`、`keymap/action/{english,list}.rs`、`layout/settings/{pages,controls}.rs`、`app/settings/{switches,values,adopt}.rs`、`app/status/motion.rs`、`app/lifecycle/notice/`、`app/input/keyboard/`、`context_menu/{checks,labels}.rs`、`app/hover.rs`、`app/editor/links.rs`、`app/workspace/tab_windows.rs`、`app/preview/markdown/suggest.rs`） | 11-30 阶段 2–4 先补基质；仍缺的文件按 `P:` 版本写进 fork 等价文件（`keymap/table.rs`、`layout/settings.rs`、`context_menu/present.rs`、`status/status_bar.rs`） | C2a 的前置条件 |
+| 设置：`lsp.enabled`、`lsp.autoStart`、`lsp.commands.<lang>`；状态 `lspApproved`／`lspIgnored` | 缺省按上游：`enabled` false（`unwrap_or(false)`）、`autoStart` false（`== Some(true)`）、`commands` 空 map，服务器目录 `winc_lsp::SERVERS`（9 个） | `State` JSON 新键旧构建忽略；按项目持有与退出等待是 fork 独有行为，交付时登记为 F22「语言服务器按项目持有」 |
+| 依赖：`winc-lsp.workspace = true`（`winc-app`、`winc-editor`）、`globset`、`windows-sys.workspace` | workspace `Cargo.toml` 加 `winc-lsp`、`globset`、`windows-sys = "0.59"`；`crates/winc-app/Cargo.toml:70` 的本地声明改为 `workspace = true` 带 feature 列表 | `workspace = true` 在清单解析期解析，缺条目时 musl `cargo check` 在编译前失败 |
+| i18n：`lsp.ftl` 51 键、`settings.ftl` 7 键、`commands.ftl` 9 键；`catalog.rs` `FILES` 含 `"lsp"` | `FILES` 在 `"menu"` 之后加 `"lsp"`；双语同时落地 | 缺 `FILES` 条目时 `t!("lsp-…")` 回退为键名 |
+| 测试：`app/lsp/tests.rs`、`app/snapshot/lsp.rs` 基于多窗口 harness；`lsp.rs` 的 `#[cfg(all(test, unix))] mod tests` | unix-only 模块保持；快照测试按 fork 单窗口 harness（`winc/tests.rs`，F17）重写 | musl `cargo check` 不编译测试代码 |
+| 通知：上游 `Notices` 队列 | fork `App::notice` 单条 API（`app.rs:932`） | `offer_lsp`／`lsp_module_changed` 经单条 API 投递 `NoticeAction::EnableLsp` |
 ## 5. 兼容性
 
 - i18n：en-US 与 zh-CN 键集一致；`git.ftl`、`settings.ftl`、`workspace.ftl` 的新键双语同时落地。
 - `winc-lsp` 的 Cargo feature 与平台边界按上游；musl `cargo check` 覆盖 Unix 分支编译。
-- 设置文件兼容：新增键缺省时行为与上游一致；fork 独有键不变。
+- 设置文件兼容：新增键缺省时行为与上游一致；fork 独有键不变。`State` JSON 新增 `lspApproved`／`lspIgnored`，旧构建忽略未知键。
+- `winc-editor` `Folds::edit` 签名随 `document/lsp.rs`（`Attached::edit`）变化，调用点与 `folding.rs` 的 hunk 一起落地。
 
 ## 6. 回滚
 

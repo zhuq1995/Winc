@@ -16,15 +16,15 @@
    - A 类：`winc-lsp` 新 crate 及其修复、`winc-editor`（goto 解析器、GBK、LaTeX）、`winc-syntax`（MATLAB、Nix）、`winc-preview`、`winc-pty`、`winc-typeset`。
    - B 类：编辑器命令、Git 参数处理与批量读取、LSP 编辑器侧（补全、语义 token、符号、导航）、i18n 键。
    - C 类：非窗口类优先（Git log／compare、分支菜单、终端 dock、主题、设置页、i18n），再 LSP 在 winc-app 内的接入；触碰 F 文件的 hunk 保留 fork 实现。
-   - 依赖上游一窗口一 `App` 结构的提交暂缓并登记到 `fork-features.md` 的不合并登记：`d966bb1c` 标签移到新窗口、`b54b5000` 新窗口打开、`c4ac2ba0` 跨窗口共享语言服务器、`b34a24eb` Reload Window、`ef7c443e` Reload All／Restart。
+   - 依赖上游一窗口一 `App` 结构的提交暂缓并登记到 `fork-features.md` 的不合并登记：`d966bb1c` 标签移到新窗口、`b54f5000` 新窗口打开、`c4ac2ba0` 跨窗口共享语言服务器、`b34a24eb` Reload Window、`ef7c443e` Reload All／Restart。
 4. 自有功能
    - F01–F21 的行为、入口、默认值与回归要求保持；本轮改动其实现文件时逐 hunk 决定并写入 `fork-preservation.md`。
    - F13：上游在 v0.2.145 已有 `BranchOp::CopyName`，本轮新增 `TagOp::CopyName`；核对菜单入口、可用条件、复制内容与 fork 契约，完全一致时改为「上游等价」并删除 fork 副本。
    - F14：上游无 `git-location-copy-name`，保留 fork 实现。
    - F09–F12：上游本轮未改 `commit/staging.rs`、`commit/state.rs`、`commit/actions.rs`、`winc-core/src/diff/staging.rs`、`winc-editor/src/git/commit.rs`、`pathspec.rs`，保持 11-30 阶段 1 结果。
 5. 新 crate `winc-lsp`
-   - 按上游接入 workspace 成员与依赖；其在 `winc-app` 内的接入属 C 类，按 hunk 迁就 fork 的 `app.rs`／`lifecycle`／`input` 结构。
-   - 设置默认值与平台边界记入 `fork-features.md`。
+   - 按上游接入 workspace 成员与依赖；其在 `winc-app` 内的接入属 C 类：取上游 `c4ac2ba0^` 的每 `App` 自持形态，落到 fork 的 `Project` 层级，跨窗口共享（`hub.rs`）不取。
+   - 关闭项目、退出等待与窗口交接处的接入是 fork 独有行为，登记为 F22「语言服务器按项目持有」；设置默认值（`lsp.enabled`／`lsp.autoStart` 缺省关闭）与平台边界记入 `fork-features.md`。
 6. CI／发布／品牌
    - `.github/workflows/ci.yml` 保持删除（E01）；`release/linux` 归 E03 不取。
    - `release-windows.yml` 与 `release/windows/*` 的 ARM64、静态 CRT、appcast 改动按 F20 核对后取舍，写入报告。
