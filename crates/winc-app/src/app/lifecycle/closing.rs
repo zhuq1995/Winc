@@ -258,6 +258,15 @@ impl App {
         let Some(request) = self.deferred_close.take() else {
             return;
         };
+        // 后台项目没有窗口，弹不出提示框（也显示不了 macOS 上隐藏的窗口）：请应用层先把窗口
+        // 交给它，接到窗口后由 `put_window` 再继续。
+        if self.window.handle.is_none() && self.link.proxy.is_some() {
+            self.deferred_close = Some(request);
+            if let Some(key) = self.link.key {
+                self.link.shared.request(crate::winc::Request::Focus(key));
+            }
+            return;
+        }
         match request {
             CloseRequest::Quit => self.request_quit(),
             CloseRequest::CloseProject => self.request_close_project(),
@@ -271,6 +280,7 @@ impl App {
             CloseRequest::CloseWindow => self.request_quit(),
         }
     }
+
     /// 关闭目录（项目名菜单中的「关闭目录」）：先记录它的现场，再关闭所有标签和终端，回到开始页。
     pub(in crate::app) fn close_folder(&mut self) {
         if self.editor.workspace.is_none() {
@@ -400,7 +410,8 @@ impl App {
             )
         };
 
-        // 没有窗口（测试中）时不弹出，由测试直接回答（`answer_save_prompt`）。
+        // 没有窗口时（测试里没有事件循环）不弹出，由测试直接回答（`answer_save_prompt`）；后台项目的关闭
+        // 请求由 `resume_deferred_close` 先把窗口要回来。
         if self.window.handle.is_none() {
             return;
         }

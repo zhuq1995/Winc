@@ -220,6 +220,8 @@ impl App {
         window.set_minimized(false);
         window.set_visible(true);
         window.focus_window();
+        // 在后台项目上被推迟的关闭请求现在有了窗口：提示框可以弹出，继续它。
+        self.resume_deferred_close();
     }
 
     /// 没有可交接的窗口（进程里的第一个项目）：窗口由 [`crate::winc::Winc`] 调用 `resumed` 建立。

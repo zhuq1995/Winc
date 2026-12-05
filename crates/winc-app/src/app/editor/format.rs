@@ -925,6 +925,8 @@ impl App {
         let saved = name.is_some() && self.save_document(id, None);
         self.format.saving.remove(&id);
         if !saved {
+            // 保存失败：文档里有没写下去的内容，等这次保存的关闭不能继续。
+            self.deferred_close = None;
             return;
         }
         let name = name.expect("保存成功的文档有名称");
@@ -935,7 +937,10 @@ impl App {
         }
         if let Some(prompt) = closing {
             self.save_then_close(prompt);
+            return;
         }
+        // 保存结束：等这次格式化而推迟的关闭可以继续。
+        self.resume_deferred_close();
     }
 
     /// 是否已把格式化结果 `changes`（相对于送去格式化时的内容 `sent`）应用到文档 `id`。
@@ -989,6 +994,7 @@ impl App {
         self.format.notes.retain(|(d, _)| *d != id);
         // 等着这个文档保存的关闭流程一并放弃，否则之后的关闭请求都会被当作仍在进行。
         (self.format.then_close).take_if(|prompt| prompt.dirty.first() == Some(&id));
+        self.format.saving.remove(&id);
     }
 
     /// 退出前停止所有格式化，避免工具进程残留。
@@ -998,6 +1004,7 @@ impl App {
         }
         self.format.planning.clear();
         self.format.notes.clear();
+        self.format.saving.clear();
     }
 
     /// 文档 `id` 是否正在格式化（修复），包括正在后台选择工具。
