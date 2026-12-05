@@ -93,6 +93,8 @@ A 组目标 `fcd78edf`（v0.2.441），B 组目标 `d92e169e`（`d970d730^`，�
 - `cargo fmt --all --check`：EXIT=0。
 - `cargo clippy --workspace --all-targets`：EXIT=0，无警告。
 - `cargo test --workspace --no-fail-fast`：51 个 suite 全 ok，2443 passed / 0 failed / 103 ignored（日志 `%TEMP%\test_02441_final.log`）。合并前的基线是 1966 passed / 0 failed（`target/baseline/test-02441.log`）；多出的用例来自同步后的 crate。
+- `cargo check --target x86_64-unknown-linux-musl -p winc-app --all-targets`：通过。此前只在 Unix 编译的运行配置测试用的是旧接口（`trusted_repo`/`fingerprint()`），改为 `command_approved`/`approval()`；`show_diff_in` 与 `Changes` 的调用补参数。`crates/winc-app/src/trash.rs:158` 的 `libc::time_t` 弃用警告为既有。
+- 提交 `d6579b29`。
 
 ## winc-app 调用侧修正
 
