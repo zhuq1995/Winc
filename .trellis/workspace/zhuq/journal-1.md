@@ -98,3 +98,38 @@ Windows 实机未启动：暂存、取消暂存、部分暂存、回滚未暂存
 ### Status
 
 [OK] **阶段 1 完成**（任务其余阶段未开始）
+
+## 2026-12-06 迁移到上游 v0.2.441 基线并重做自有功能
+
+任务 `12-05-upstream-base-migration`：以 `fcd78edf`（v0.2.441）为基线建 `feat/upstream-base`，
+恢复 fork 的仓库级差异（E01/E04/E06/E09 删除项、`.gitignore`、README），在基线上重做
+F01–F21：非窗口层（F12/F17 的 winc-editor 部分、F11、F14、F15、F10 补充、F17 的 app 侧）
+与窗口层（F01–F08、F16、F21 的 31 个文件三方合并后按上游 `Winc`/`Slot` 结构落地）。
+reviewer 评审后补上：推迟的关闭在后台项目上先要回窗口；格式化结束后恢复推迟的关闭。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `773985d5` | chore: 以 v0.2.441 (fcd78edf) 为基线并恢复 fork 仓库级差异 |
+| `3f2547d5`–`f3dd03ba` | 阶段 1：winc-editor F12/F17、F11、F14、F15、F12 改名翻转与行号栏暂存区基准、F17 app 侧 |
+| `8779d137` | feat(window): 在 v0.2.441 基线上重做单窗口多项目（F01–F08、F16、F21） |
+| `68964f02` | fix(commit): 提交前保存时等保存前格式化结束 |
+| `f6465f51` | docs(task): 新基线保留表、功能清单与 spec 更新 |
+| `f45c00ef` | fix(window): 单窗口下去掉「还有别的窗口」判断 |
+| `68362b54` | fix(close): 推迟的关闭在后台项目上先要回窗口 |
+| `2857da37` | merge: 迁移到上游 v0.2.441 基线并重做自有功能 F01–F21 |
+
+### 结果
+
+- 门禁（Windows）：fmt、clippy 通过；`cargo test --workspace --no-fail-fast` 2523 passed / 4 failed（基线既有：测试 PATH 找不到 git）/ 34 ignored；musl check 通过。
+- 保留表 `.trellis/tasks/12-05-upstream-base-migration/fork-preservation.md`：F01–F21 保留，F09/F10/F13 为上游实现；不取的上游功能 E02（多窗口结构）放弃、E10「标签移到新窗口」删除、E11 项目菜单改名块删除。
+- 原有缺口：`app/lifecycle/events/tests.rs` 需要真实事件循环，未接入；F07 后台项目分支只有手工检查步骤。
+
+### 未验证
+
+Windows 实机未启动：项目切换、终端继续运行、保存/退出确认、暂存与复制菜单、后台项目推迟关闭要手工过一遍；macOS 关窗/重开用例只经 musl 编译。
+
+### Status
+
+[OK] **任务完成**（推送 `dev` 与 `merge/upstream-main`、`stash@{0}` 的清理等用户决定）

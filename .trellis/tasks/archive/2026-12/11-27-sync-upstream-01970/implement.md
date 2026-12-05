@@ -51,3 +51,7 @@
 | --- | --- |
 | 单条移植失败 | `git checkout -- . && git clean -fd` 回到上一个提交 |
 | 整批失败 | `git switch dev && git branch -D feat/upstream-01970-port` |
+
+## 取代关系
+
+本任务的窗口层移植结果保留在 dev 的历史中（`70f943ce` 起）。2026-12-06 起改以 `fcd78edf`（v0.2.441）为基线重做自有功能，取代本任务：见 `12-05-upstream-base-migration`。

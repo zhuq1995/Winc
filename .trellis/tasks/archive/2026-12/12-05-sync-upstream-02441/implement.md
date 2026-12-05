@@ -59,3 +59,7 @@
 - 每条上游提交一个本地提交：`git revert <local-sha>`。
 - 批次失败：在 `feat/upstream-02441-port` 回退到上一批末尾；`dev` 不动。
 - 合回后整体回退：`git revert -m 1 <merge-sha>`。
+
+## 取代关系
+
+阶段 0（独立 crate 基线对齐）与批次 A2 的结果保留在 dev 的历史中（`d6579b29`、`9c30820b`、`0ff66018`）。批次 B/C 因 fork 的 winc-app 停在 v0.1.733 结构而无法按 hunk 移植，改由 `12-05-upstream-base-migration`（以 `fcd78edf` 为基线重做自有功能，2026-12-06）取代。
