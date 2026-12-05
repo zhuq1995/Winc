@@ -1,6 +1,6 @@
 //! 格式化和修复文档（`⇧⌥F`、右键菜单、保存时）：在后台运行外部工具，结果返回时作为一次修改应用。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use ropey::Rope;
@@ -29,7 +29,7 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(3);
 const SHOW_PROGRESS: Duration = Duration::from_millis(500);
 
 /// 后台线程送回的结果：文档及其格式化结果。
-type Outcome = (DocumentId, Result<Formatted, FormatError>);
+type Outcome = (DocumentId, u64, Result<Formatted, FormatError>);
 
 /// 返回设置 `config` 中 `task`（格式化或修复）的各语言命令，键为语言 ID。
 pub(in crate::app) fn task_commands(config: &Config, task: Task) -> &BTreeMap<String, String> {
@@ -66,6 +66,10 @@ pub struct FormatState {
     /// 关闭标签或退出时选择了「保存」，正在为其中一个文件格式化：保存完成后继续处理其余文件。
     pub then_close: Option<SavePrompt>,
     running: Vec<Running>,
+    /// 保存前的任务编号，按文档记录：编号仍然匹配时才继续保存。
+    saving: HashMap<DocumentId, u64>,
+    /// 格式化和保存任务的编号，区分同一文档先后运行的任务。
+    next_id: u64,
     /// 正在后台选择工具的文档，以及完成后是否继续保存。
     ///
     /// 选择工具要逐级检查项目中的文件（远端的文件要读取那台主机上的文件），不能在界面线程上进行。
@@ -84,6 +88,8 @@ pub struct FormatState {
 struct Running {
     /// 正在处理的文档。
     id: DocumentId,
+    /// 区分同一文档先后运行的任务。
+    job: u64,
     /// 任务种类：格式化或修复。
     task: Task,
     /// 送去格式化时的内容。
@@ -110,12 +116,37 @@ impl FormatState {
             formatter,
             then_close: None,
             running: Vec::new(),
+            saving: HashMap::new(),
+            next_id: 0,
             planning: Vec::new(),
             planned: mpsc::channel(),
             notes: Vec::new(),
             sender,
             receiver,
         }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// 判断此文档是否在等待保存前格式化。
+    #[allow(
+        dead_code,
+        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
+    )]
+    pub(in crate::app) fn saving_document(&self, id: DocumentId) -> bool {
+        self.saving.contains_key(&id)
+    }
+
+    /// 是否有文档正在格式化后再保存（保存、关闭请求要等它结束）。
+    #[allow(
+        dead_code,
+        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
+    )]
+    pub(in crate::app) fn save_pending(&self) -> bool {
+        !self.saving.is_empty()
     }
 }
 
@@ -227,6 +258,8 @@ pub struct ToolAnswer {
     pub task: Task,
     /// 完成后是否继续保存。
     pub save: bool,
+    /// 保存流程编号，用于丢弃已取消的询问结果。
+    pub(in crate::app) save_id: Option<u64>,
     /// 仅处理的区段（格式化选中部分时）。
     pub range: Option<FormatRange>,
     /// 记录用户选择的目录（见 `Approval::folder`）。
@@ -372,6 +405,11 @@ impl App {
     ///
     /// 先修复（修复后可能需要重新排版），再格式化；全部完成或无法执行后再保存。
     pub(in crate::app) fn format_then_save(&mut self, id: DocumentId) {
+        if self.format.saving.contains_key(&id) {
+            return;
+        }
+        let save_id = self.format.next_id();
+        self.format.saving.insert(id, save_id);
         if self.on_save(Task::Fix, id) {
             if let Err(e) = self.start(Task::Fix, id, true, None) {
                 self.save_step_done(Task::Fix, id, note_for(Task::Fix, e));
@@ -535,8 +573,10 @@ impl App {
         }
 
         let cancel = Cancel::default();
+        let job_id = self.format.next_id();
         self.format.running.push(Running {
             id,
+            job: job_id,
             task,
             sent: sent.clone(),
             save,
@@ -556,7 +596,7 @@ impl App {
         // 格式化工具最长运行 `TIMEOUT`（30 秒），在单独的线程上等待，不占用共用的线程池。
         winc_editor::background::spawn_blocking(move || {
             let result = formatter.run(job, &cancel);
-            if sender.send((id, result)).is_ok()
+            if sender.send((id, job_id, result)).is_ok()
                 && let Some(proxy) = proxy
             {
                 let _ = proxy.send_event(UserEvent::Formatted);
@@ -614,12 +654,20 @@ impl App {
             };
             let detail = &approval.detail;
             let folder = approval.folder.clone();
+            let save_id = if save && self.format.saving.contains_key(&id) {
+                let save_id = self.format.next_id();
+                self.format.saving.insert(id, save_id);
+                Some(save_id)
+            } else {
+                None
+            };
             let command = approval.command.clone();
             let asked = self.present_alert(&message, detail, buttons, None, move |i, _| {
                 let answer = ToolAnswer {
                     id,
                     task,
                     save,
+                    save_id,
                     range: range.clone(),
                     folder: folder.clone(),
                     command: command.clone(),
@@ -645,6 +693,11 @@ impl App {
     /// 取消时仅本次不格式化，保存仍然进行。
     pub(in crate::app) fn answer_tool_choice(&mut self, answer: ToolAnswer) {
         let ToolAnswer { id, task, save, .. } = answer;
+        if save
+            && (answer.save_id.is_none() || answer.save_id != self.format.saving.get(&id).copied())
+        {
+            return;
+        }
         let Some(run) = answer.run else {
             if save {
                 self.save_step_done(task, id, None);
@@ -668,34 +721,71 @@ impl App {
 
     /// 接收后台线程送回的格式化结果。
     pub(in crate::app) fn poll_formatting(&mut self) {
-        // 后台选好了工具：随后询问、运行；期间又要求保存的一并保存。
-        while let Ok((mut launch, plan)) = self.format.planned.1.try_recv() {
-            let (task, id) = (launch.task, launch.id);
-            // 选择工具期间标签已关闭（见 [`App::cancel_format`]）：丢弃结果，不运行工具。
-            let Some(at) = self.format.planning.iter().position(|p| p.0 == id) else {
-                continue;
-            };
-            launch.save |= self.format.planning.swap_remove(at).1;
-            let save = launch.save;
-            if let Err(e) = plan.and_then(|plan| self.launch(launch, plan)) {
-                if save {
-                    self.save_step_done(task, id, note_for(task, e));
-                } else {
-                    self.task_failed(task, id, &e);
-                }
+        while let Ok(planned) = self.format.planned.1.try_recv() {
+            self.format_planned(planned);
+        }
+        while let Ok((id, job, result)) = self.format.receiver.try_recv() {
+            self.formatting_done(id, job, result);
+        }
+    }
+    #[allow(
+        dead_code,
+        reason = "关闭流程等保存前格式化结束的接入在阶段 2（F07）完成"
+    )]
+    /// 等待指定文档的保存前格式化。工具授权仍由界面处理。
+    pub(in crate::app) fn wait_for_save_format(&mut self, id: DocumentId) -> bool {
+        while self.format.saving_document(id) {
+            if self.format.planning.iter().any(|p| p.0 == id) {
+                let Ok(planned) = self.format.planned.1.recv() else {
+                    return false;
+                };
+                self.format_planned(planned);
+            } else if self.format.running.iter().any(|r| r.id == id && r.save) {
+                let Ok((id, job, result)) = self.format.receiver.recv() else {
+                    return false;
+                };
+                self.formatting_done(id, job, result);
+            } else {
+                return false;
             }
         }
-        while let Ok((id, result)) = self.format.receiver.try_recv() {
-            self.formatting_done(id, result);
+        true
+    }
+
+    /// 后台选好了工具：接着询问、运行；期间又要求保存的一并保存。
+    fn format_planned(&mut self, (mut launch, plan): Planned) {
+        let (task, id) = (launch.task, launch.id);
+        // 选择工具期间标签已关闭（见 [`App::cancel_format`]）：丢弃结果，不运行工具。
+        let Some(at) = self.format.planning.iter().position(|p| p.0 == id) else {
+            return;
+        };
+        launch.save |= self.format.planning.swap_remove(at).1;
+        let save = launch.save;
+        if let Err(e) = plan.and_then(|plan| self.launch(launch, plan)) {
+            if save {
+                self.save_step_done(task, id, note_for(task, e));
+            } else {
+                self.task_failed(task, id, &e);
+            }
         }
     }
 
     /// 处理文档 `id` 的格式化（修复）结果 `result`：应用修改并在状态栏提示。
     ///
     /// 作为保存流程一部分的任务，处理后继续保存流程。
-    fn formatting_done(&mut self, id: DocumentId, result: Result<Formatted, FormatError>) {
-        // 标签已关闭或任务已取消时，任务不在 `running` 中，丢弃结果。
-        let Some(index) = self.format.running.iter().position(|r| r.id == id) else {
+    fn formatting_done(
+        &mut self,
+        id: DocumentId,
+        job: u64,
+        result: Result<Formatted, FormatError>,
+    ) {
+        // 标签已关闭或任务已取消时，丢弃结果；同一文档可能已经开始了新的任务。
+        let Some(index) = self
+            .format
+            .running
+            .iter()
+            .position(|r| r.id == id && r.job == job)
+        else {
             return;
         };
         let running = self.format.running.remove(index);
@@ -842,12 +932,13 @@ impl App {
             .into_iter()
             .partition::<Vec<_>, _>(|(d, _)| *d == id);
         self.format.notes = others;
-        let Some(name) = self.editor.document(id).map(|d| d.name().into_owned()) else {
-            return;
-        };
-        if !self.save_document(id, None) {
+        let name = self.editor.document(id).map(|d| d.name().into_owned());
+        let saved = name.is_some() && self.save_document(id, None);
+        self.format.saving.remove(&id);
+        if !saved {
             return;
         }
+        let name = name.expect("保存成功的文档有名称");
         if !notes.is_empty() {
             let notes: Vec<String> = notes.into_iter().map(|(_, note)| note).collect();
             let notes = notes.join(t!("format-note-separator"));
@@ -859,7 +950,6 @@ impl App {
     }
 
     /// 是否已把格式化结果 `changes`（相对于送去格式化时的内容 `sent`）应用到文档 `id`。
-    ///
     /// 滚动位置保持稳定：光标原先在屏幕上时，仍留在屏幕上的同一显示行；不在屏幕上时，
     /// 原先最上方的行仍在最上方。
     pub(in crate::app) fn apply_formatted(
@@ -1046,6 +1136,6 @@ fn note_for(task: Task, error: FormatError) -> Option<String> {
     }
 }
 
-// 仅 Unix 上的测试使用：这些测试用 sh 脚本代替格式化工具，Git 相关的测试也只在 Unix 上运行。
-#[cfg(all(test, unix))]
+// 格式化的测试辅助。用 sh 脚本冒充格式化工具的测试只在 Unix 上编译，只供它们使用的辅助函数在其余平台允许未使用。
+#[cfg(test)]
 mod tests;
