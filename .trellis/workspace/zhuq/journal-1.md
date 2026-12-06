@@ -155,3 +155,13 @@ Windows 实机未启动：项目切换、终端继续运行、保存/退出确�
 ### 未验证
 
 安装包未安装运行（`verify.ps1` 会改注册表与 Path，未执行）。
+
+## 2026-12-06 推送 dev 与清理迁移遗留
+
+- 推送：`git push origin dev`，`origin/dev` 由 `f46eb324` 到 `2a938655`（含 `2a938655` 技能更新），推送后 `git fetch` 核对远端与本地一致。
+- 清理（内容已被基线迁移取代）：
+  - 删除未合并分支 `merge/upstream-main`（`da601852`，v0.1.970 整仓合并试验，54 个冲突文件取上游）。
+  - 丢弃 `stash@{0}`「merge/upstream-main 回填（F09–F15）」（提交 `770e0ca1`，58 文件）。
+  - 删除已合并分支 `feat/project-reorder`（`172b8aa6`，拖拽排序早期实验）。
+  - 三个对象在 reflog 过期前可用上述 SHA 取回。
+- 本地分支只剩 `dev`、`mirror`（跟踪 `upstream/main`，落后 1505 个提交，未动）与另一个 worktree 的 `chore/trellis-tooling`。
