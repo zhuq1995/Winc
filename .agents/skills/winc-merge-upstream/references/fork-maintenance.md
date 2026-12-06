@@ -5,8 +5,8 @@
 - `origin` 是自有 fork，`upstream` 是 `DEEIX-AI/Winc`。常规更新取 `upstream/main`；仅按用户明确要求检查或合并开发线。main 已包含 dev 时使用 main。
 - `mirror` 只跟踪上游 main，是只读基线；`dev` 为集成线。私有开发在 `feat/*`，完成后 `git merge --no-ff` 回 dev，分支生命周期控制在一周内。
 - 禁止对 dev rebase、force push。修改前核对本地领先提交，推送范围按授权确定。
-- `main` 的常规更新默认按功能移植：从 dev 建 `feat/upstream-<版本>-port`，逐条取不触碰自有功能的提交，检查通过后 `--no-ff` 回 dev。开发线的 `merge/upstream-dev` 试验分支与整仓 `merge/upstream-*` 只在报告证明冲突文件不承载自有功能且用户批准时使用。
-- 上游改动写在结构与 fork 差异过大的文件上、逐文件应用率低时，改为基线迁移：从目标提交建 `feat/upstream-base`，先恢复仓库级差异（工具文件、E 登记的删除项、README），再按功能清单重做 F01–F21，全部回归后 `--no-ff` 回 dev。v0.2.441 的做法记录在 `.trellis/tasks/12-05-upstream-base-migration/`。
+- 常规更新先做规模判定（[SKILL.md](../SKILL.md) 第 1 步第 6 项，数据写在合并报告第 2 节）：哪一侧改动小就移植哪一侧。上游增量小或自有差异大时按功能移植：从 dev 建 `feat/upstream-<版本>-port`，逐条取不触碰自有功能的提交，检查通过后 `--no-ff` 回 dev；可应用率低但上游未重写承载自有功能的层时，先把不含自有功能的独立 crate 整体镜像到目标，再逐 hunk 落到 `winc-app`。开发线的 `merge/upstream-dev` 试验分支与整仓 `merge/upstream-*` 只在报告证明冲突文件不承载自有功能且用户批准时使用。
+- 自有差异远小于上游增量，或上游重写了承载自有功能的层时，改为基线迁移：从目标提交建 `feat/upstream-base`，先恢复仓库级差异（工具文件、E 登记的删除项、README），再按功能清单重做 F01–F21，全部回归后 `--no-ff` 回 dev。历次数据：v0.1.970 与 v0.2.145 按功能移植，`winc-app` 侧缺口逐轮扩大（E02、E08）；v0.2.441 基线迁移，设计与执行记录在 `.trellis/tasks/archive/2026-12/12-05-upstream-base-migration/`。
 - 合并前应用工作区干净，已有改动先按归属提交；冲突在 dev 或该轮试验分支上解决一次。
 
 ## 工具文件版本管理
